@@ -113,6 +113,7 @@ public:
     vtkOutputWindow::GetInstance()->AddObserver(vtkF3DUserEvents::HideEvent, commandCallback);
     this->VTKInteractor->AddObserver(vtkF3DUserEvents::SceneHierarchyChangedEvent, commandCallback);
     this->VTKInteractor->AddObserver(vtkF3DUserEvents::MeasurementChangedEvent, commandCallback);
+    this->VTKInteractor->AddObserver(vtkF3DUserEvents::ClipChangedEvent, commandCallback);
 
     // Disable standard interactor behavior with timer event
     // in order to be able to interact while animating
@@ -1155,6 +1156,138 @@ interactor& interactor_impl::initCommands()
     },
     command_documentation_t{ "measure_undo", "remove the last measurement point" });
   this->addCommand(
+    "clip",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "clip");
+      if (auto* ren = measurementRenderer())
+      {
+        ren->ToggleClipping();
+        this->Internals->RenderRequested = true;
+      }
+    },
+    command_documentation_t{ "clip", "toggle clipping plane and panel" });
+  this->addCommand(
+    "clip_step",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 1, "clip_step");
+      if (auto* ren = measurementRenderer())
+      {
+        ren->StepClipNormalized(std::stod(args[0]));
+        this->Internals->RenderRequested = true;
+      }
+    },
+    command_documentation_t{ "clip_step fraction", "move clipping plane along its normal" });
+  this->addCommand(
+    "clip_axis",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 1, "clip_axis");
+      auto* ren = measurementRenderer();
+      if (!ren)
+      {
+        return;
+      }
+      const std::string& a = args[0];
+      if (a == "off" || a == "none")
+      {
+        ren->SetClipEnabled(false);
+      }
+      else if (a == "x" || a == "+x")
+      {
+        ren->SetClipAxisPreset(0, false);
+      }
+      else if (a == "-x")
+      {
+        ren->SetClipAxisPreset(0, true);
+      }
+      else if (a == "y" || a == "+y")
+      {
+        ren->SetClipAxisPreset(1, false);
+      }
+      else if (a == "-y")
+      {
+        ren->SetClipAxisPreset(1, true);
+      }
+      else if (a == "z" || a == "+z")
+      {
+        ren->SetClipAxisPreset(2, false);
+      }
+      else if (a == "-z")
+      {
+        ren->SetClipAxisPreset(2, true);
+      }
+      else
+      {
+        throw std::invalid_argument("clip_axis: +x|-x|+y|-y|+z|-z|off");
+      }
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "clip_axis +x|-x|+y|-y|+z|-z|off", "set clipping plane axis preset" });
+  this->addCommand(
+    "clip_flip",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "clip_flip");
+      if (auto* ren = measurementRenderer())
+      {
+        ren->FlipClipPlane();
+        this->Internals->RenderRequested = true;
+      }
+    },
+    command_documentation_t{ "clip_flip", "flip clipping plane normal" });
+  this->addCommand(
+    "clip_origin",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 3, "clip_origin");
+      if (auto* ren = measurementRenderer())
+      {
+        ren->SetClipOrigin(std::stod(args[0]), std::stod(args[1]), std::stod(args[2]));
+        this->Internals->RenderRequested = true;
+      }
+    },
+    command_documentation_t{ "clip_origin x y z", "set clipping plane origin in model coordinates" });
+  this->addCommand(
+    "clip_angles",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 3, "clip_angles");
+      if (auto* ren = measurementRenderer())
+      {
+        ren->SetClipAngles(std::stod(args[0]), std::stod(args[1]), std::stod(args[2]));
+        this->Internals->RenderRequested = true;
+      }
+    },
+    command_documentation_t{
+      "clip_angles yaw pitch roll", "set clipping plane yaw/pitch/roll angles in degrees" });
+  this->addCommand(
+    "clip_pick",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 2, "clip_pick");
+      if (auto* ren = measurementRenderer())
+      {
+        ren->PickClipOrigin(std::stoi(args[0]), std::stoi(args[1]));
+        this->Internals->RenderRequested = true;
+      }
+    },
+    command_documentation_t{ "clip_pick x y", "move clipping plane origin to picked screen position" });
+  this->addCommand(
+    "clip_reset",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "clip_reset");
+      if (auto* ren = measurementRenderer())
+      {
+        ren->ResetClipPlane();
+        this->Internals->RenderRequested = true;
+      }
+    },
+    command_documentation_t{ "clip_reset", "reset clipping plane to scene center" });
+
+  this->addCommand(
     "measure_report",
     [measurementRenderer, check_args](const std::vector<std::string>& args)
     {
@@ -1855,9 +1988,14 @@ interactor& interactor_impl::initBindings()
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "Q"}, .Commands = {"toggle render.effect.ambient_occlusion"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Ambient occlusion", std::cref(opts.render.effect.ambient_occlusion)), .Type = f3d::interactor::BindingType::TOGGLE});
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "A"}, .Commands = {"cycle render.effect.antialiasing.mode"},.Group = "Scene", .DocCallback = std::bind(docStr, "Anti-aliasing", std::cref(opts.render.effect.antialiasing.mode)), .Type = f3d::interactor::BindingType::CYCLIC});
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "T"}, .Commands = {"toggle render.effect.tone_mapping"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Toggle tone mapping", std::cref(opts.render.effect.tone_mapping)), .Type = f3d::interactor::BindingType::TOGGLE});
-  this->addBinding(BindingParam{.Bind = {mod_t::NONE, "C"}, .Commands = {"cycle render.clip.axis"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Clipping axis", std::cref(opts.render.clip.axis)), .Type = f3d::interactor::BindingType::CYCLIC});
-  this->addBinding(BindingParam{.Bind = {mod_t::NONE, "Bracketright"}, .Commands = {"increase render.clip.offset"}, .Group = "Scene", .DocCallback = std::bind(docDbl, "Clipping offset", std::cref(opts.render.clip.offset)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
-  this->addBinding(BindingParam{.Bind = {mod_t::NONE, "Bracketleft"}, .Commands = {"decrease render.clip.offset"}, .Group = "Scene", .DocCallback = std::bind(docDbl, "Clipping offset", std::cref(opts.render.clip.offset)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
+  this->addBinding({.Bind = {mod_t::NONE, "C"}, .Commands = {"clip"}, .Group = "Scene", .DocCallback = [this]()
+  {
+    vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(
+      this->Internals->Window.GetRenderWindow()->GetRenderers()->GetFirstRenderer());
+    return std::pair(std::string("Clipping plane"), std::string(ren && ren->GetClipEnabled() ? "ON" : "OFF"));
+  }, .Type = f3d::interactor::BindingType::TOGGLE, .Notify = true});
+  this->addBinding(BindingParam{.Bind = {mod_t::NONE, "Bracketright"}, .Commands = {"clip_step 0.05"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Clipping offset", std::string("+5%")), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
+  this->addBinding(BindingParam{.Bind = {mod_t::NONE, "Bracketleft"}, .Commands = {"clip_step -0.05"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Clipping offset", std::string("-5%")), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
   this->addBinding({.Bind = {mod_t::NONE, "D"}, .Commands = {"measure"}, .Group = "Scene", .DocCallback = [this]()
   {
     vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(

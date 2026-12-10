@@ -69,6 +69,15 @@ void vtkF3DInteractorStyle::PickAndSelect(int x, int y)
     return;
   }
 
+  if (renderer->GetClipEnabled() && renderer->GetClipPickToPlace())
+  {
+    if (renderer->PickClipOrigin(x, y))
+    {
+      this->Interactor->Render();
+      return;
+    }
+  }
+
   // vtkCellPicker intersects the geometry with the view ray. Hardware picking
   // (vtkPropPicker) comes back empty with F3D's custom render passes, and the
   // exact hit point is what measurement needs anyway.
@@ -272,7 +281,19 @@ void vtkF3DInteractorStyle::Rotate()
 
   vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(this->CurrentRenderer);
   vtkRenderWindowInteractor* rwi = this->Interactor;
-  if (ren->GetMeasuring() && this->DownPosition[0] >= 0)
+  if (ren->GetClipEnabled() && ren->GetClipDragInViewport())
+  {
+    const int* size = ren->GetRenderWindow()->GetSize();
+    const int dy = rwi->GetEventPosition()[1] - rwi->GetLastEventPosition()[1];
+    if (dy != 0 && size[1] > 0)
+    {
+      ren->StepClipNormalized(2.0 * static_cast<double>(dy) / static_cast<double>(size[1]));
+      rwi->Render();
+    }
+    return;
+  }
+  if ((ren->GetMeasuring() || (ren->GetClipEnabled() && ren->GetClipPickToPlace())) &&
+    this->DownPosition[0] >= 0)
   {
     const int dx = rwi->GetEventPosition()[0] - this->DownPosition[0];
     const int dy = rwi->GetEventPosition()[1] - this->DownPosition[1];

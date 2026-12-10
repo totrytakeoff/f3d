@@ -19,7 +19,8 @@ enum vtkF3DUserEvents
   ShowEvent,
   HideEvent,
   SceneHierarchyChangedEvent,
-  MeasurementChangedEvent
+  MeasurementChangedEvent,
+  ClipChangedEvent
 };
 
 #endif

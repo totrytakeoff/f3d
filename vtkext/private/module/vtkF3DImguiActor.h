@@ -66,6 +66,7 @@ private:
    */
   void RenderSceneHierarchy(vtkOpenGLRenderWindow* renWin) override;
   void RenderMeasurement(vtkOpenGLRenderWindow* renWin) override;
+  void RenderClip(vtkOpenGLRenderWindow* renWin) override;
 
   /**
    * Render the filename UI widget

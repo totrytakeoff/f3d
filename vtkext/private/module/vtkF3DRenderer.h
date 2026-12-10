@@ -22,8 +22,6 @@
 #include <vtkCallbackCommand.h>
 #include <vtkLight.h>
 #include <vtkOpenGLRenderer.h>
-#include <vtkImplicitPlaneRepresentation.h>
-#include <vtkImplicitPlaneWidget2.h>
 #include <vtkPlane.h>
 #include <vtkPlaneCollection.h>
 #include <vtkSmartPointer.h>
@@ -139,17 +137,49 @@ public:
 
   ///@{
   /**
-   * Set the clipping plane. axis is -1 for disabled, 0 for X, 1 for Y, 2 for Z.
-   * offset is relative to the scene bounds along the axis, in [-1, 1].
+   * Clipping plane state and controls.
    */
+  struct ClipState
+  {
+    bool Enabled = false;
+    bool PanelVisible = false;
+    bool PlaneVisible = true;
+    bool PickToPlace = true;
+    bool DragInViewport = false;
+    bool Flipped = false;
+    bool OriginInitialized = false;
+    double Origin[3] = { 0.0, 0.0, 0.0 };
+    double Yaw = 0.0;
+    double Pitch = 90.0;
+    double Roll = 0.0;
+    double Bounds[6] = { -1.0, 1.0, -1.0, 1.0, -1.0, 1.0 };
+    bool BoundsValid = false;
+  };
+
   void SetClipAxis(int axis);
   void SetClipOffset(double offset);
-
-  /**
-   * Apply clipping options coming from libf3d options, ignoring values that did not change
-   * so that interactive dragging of the clipping plane is not overridden.
-   */
   void SetClipFromOptions(int axis, double offset);
+
+  ClipState& GetClipState();
+  const ClipState& GetClipState() const;
+  bool GetClipEnabled() const;
+  bool GetClipPickToPlace() const;
+  bool GetClipDragInViewport() const;
+  void SetClipEnabled(bool enabled);
+  void ToggleClipping();
+  void SetClipAxisPreset(int axis, bool flipped);
+  void FlipClipPlane();
+  void SetClipOrigin(double x, double y, double z);
+  void SetClipAngles(double yaw, double pitch, double roll);
+  void SetClipPlaneVisible(bool visible);
+  void StepClipAlongNormal(double distance);
+  void StepClipNormalized(double fraction);
+  double GetClipNormalOffset() const;
+  void SetClipNormalOffset(double offset);
+  void GetClipEffectiveNormal(double normal[3]) const;
+  void ResetClipPlane();
+  bool PickClipOrigin(int x, int y);
+  void UpdateClipping();
 
   /**
    * Update the visual highlight and optionally move the camera to the current selection.
@@ -899,19 +929,16 @@ private:
 #endif
   std::optional<bool> EdgeVisible;
 
-  int ClipAxis = -1;
-  double ClipOffset = 0.0;
+  ClipState Clip;
   int LastOptionClipAxis = -1;
   double LastOptionClipOffset = 0.0;
   vtkNew<vtkPlane> ClipPlane;
   vtkNew<vtkPlaneCollection> ClipPlanes;
-  vtkNew<vtkImplicitPlaneWidget2> ClipWidget;
-  vtkNew<vtkImplicitPlaneRepresentation> ClipRep;
-  vtkNew<vtkCallbackCommand> ClipWidgetCallback;
-  bool ClipWidgetInitialized = false;
+  vtkSmartPointer<vtkActor> ClipPlaneActor;
+  vtkSmartPointer<vtkActor> ClipBorderActor;
   void ApplyClipping();
-  void EnsureClipWidget();
-  void OnClipWidgetInteraction();
+  void RefreshClipBounds();
+  void UpdateClipPlaneVisual(const double u[3], const double v[3]);
 
   struct SelectionEntry
   {

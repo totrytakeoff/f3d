@@ -1154,6 +1154,184 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
 }
 
 //----------------------------------------------------------------------------
+void vtkF3DImguiActor::RenderClip(vtkOpenGLRenderWindow* renWin)
+{
+  auto* ren = vtkF3DRenderer::SafeDownCast(renWin->GetRenderers()->GetFirstRenderer());
+  if (!ren)
+  {
+    return;
+  }
+  auto& state = ren->GetClipState();
+  if (!state.PanelVisible)
+  {
+    return;
+  }
+
+  bool changed = false;
+  const auto* viewport = ImGui::GetMainViewport();
+  constexpr float margin = F3DStyle::GetDefaultMargin();
+  const float initialY =
+    ren->GetMeasurement().PanelVisible ? (viewport->WorkPos.y + viewport->WorkSize.y - margin) : (viewport->WorkPos.y + margin);
+  const float pivotY = ren->GetMeasurement().PanelVisible ? 1.0f : 0.0f;
+  ImGui::SetNextWindowPos(
+    ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - margin, initialY), ImGuiCond_FirstUseEver,
+    ImVec2(1.0f, pivotY));
+  ImGui::SetNextWindowSizeConstraints(
+    ImVec2(360, 100), ImVec2(540, viewport->WorkSize.y - 2 * margin));
+  ImGui::SetNextWindowSize(ImVec2(390, 0), ImGuiCond_FirstUseEver);
+
+  bool open = true;
+  if (ImGui::Begin("剖面工具###ClipPlane", &open,
+        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+  {
+    bool enabled = state.Enabled;
+    if (ImGui::Checkbox("启用剖切", &enabled))
+    {
+      ren->SetClipEnabled(enabled);
+      changed = true;
+    }
+    ImGui::SameLine();
+    bool planeVisible = state.PlaneVisible;
+    if (ImGui::Checkbox("显示剖面平面", &planeVisible))
+    {
+      ren->SetClipPlaneVisible(planeVisible);
+      changed = true;
+    }
+
+    if (ImGui::Checkbox("点击模型定位剖面", &state.PickToPlace))
+    {
+      changed = true;
+    }
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("左键单击模型表面时，将剖面移动到点击位置的切面");
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("拖拽视口平移剖面", &state.DragInViewport))
+    {
+      changed = true;
+    }
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("开启后，在视口按住左键上下拖动将沿法向平移剖面；关闭则恢复旋转视角");
+    }
+
+    ImGui::Separator();
+    ImGui::TextUnformatted("快捷方向");
+    const struct
+    {
+      const char* Label;
+      int Axis;
+      bool Flipped;
+    } presets[6] = {
+      { "+X", 0, false }, { "-X", 0, true },
+      { "+Y", 1, false }, { "-Y", 1, true },
+      { "+Z", 2, false }, { "-Z", 2, true },
+    };
+    for (int i = 0; i < 6; ++i)
+    {
+      if (i > 0)
+      {
+        ImGui::SameLine();
+      }
+      if (ImGui::SmallButton(presets[i].Label))
+      {
+        ren->SetClipAxisPreset(presets[i].Axis, presets[i].Flipped);
+        changed = true;
+      }
+    }
+
+    if (ImGui::Button("反向剖切"))
+    {
+      ren->FlipClipPlane();
+      changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("重置居中"))
+    {
+      ren->ResetClipPlane();
+      changed = true;
+    }
+
+    double normal[3];
+    ren->GetClipEffectiveNormal(normal);
+    ImGui::SameLine();
+    ImGui::TextDisabled("法向 (%.2f, %.2f, %.2f)", normal[0], normal[1], normal[2]);
+
+    ImGui::Separator();
+
+    const double dx = state.BoundsValid ? (state.Bounds[1] - state.Bounds[0]) : 2.0;
+    const double dy = state.BoundsValid ? (state.Bounds[3] - state.Bounds[2]) : 2.0;
+    const double dz = state.BoundsValid ? (state.Bounds[5] - state.Bounds[4]) : 2.0;
+    const float halfDiag =
+      static_cast<float>(std::max(1e-3, 0.55 * std::sqrt(dx * dx + dy * dy + dz * dz)));
+
+    float normalOffset = static_cast<float>(ren->GetClipNormalOffset());
+    ImGui::SetNextItemWidth(-90.0f);
+    if (ImGui::SliderFloat("法向偏移", &normalOffset, -halfDiag, halfDiag, "%.3f"))
+    {
+      ren->SetClipNormalOffset(normalOffset);
+      changed = true;
+    }
+
+    const char* axisLabels[3] = { "X 位置", "Y 位置", "Z 位置" };
+    for (int i = 0; i < 3; ++i)
+    {
+      const double lo = state.BoundsValid ? state.Bounds[2 * i] : -1.0;
+      const double hi = state.BoundsValid ? state.Bounds[2 * i + 1] : 1.0;
+      const double pad = std::max(1e-3, 0.1 * (hi - lo));
+      float val = static_cast<float>(state.Origin[i]);
+      ImGui::SetNextItemWidth(-90.0f);
+      if (ImGui::SliderFloat(axisLabels[i], &val, static_cast<float>(lo - pad),
+            static_cast<float>(hi + pad), "%.3f"))
+      {
+        state.Origin[i] = val;
+        state.OriginInitialized = true;
+        ren->UpdateClipping();
+        changed = true;
+      }
+    }
+
+    ImGui::Separator();
+    float yaw = static_cast<float>(state.Yaw);
+    float pitch = static_cast<float>(state.Pitch);
+    float roll = static_cast<float>(state.Roll);
+    ImGui::SetNextItemWidth(-90.0f);
+    if (ImGui::SliderFloat("偏航 Yaw", &yaw, -180.0f, 180.0f, "%.1f°"))
+    {
+      ren->SetClipAngles(yaw, state.Pitch, state.Roll);
+      changed = true;
+    }
+    ImGui::SetNextItemWidth(-90.0f);
+    if (ImGui::SliderFloat("俯仰 Pitch", &pitch, -180.0f, 180.0f, "%.1f°"))
+    {
+      ren->SetClipAngles(state.Yaw, pitch, state.Roll);
+      changed = true;
+    }
+    ImGui::SetNextItemWidth(-90.0f);
+    if (ImGui::SliderFloat("滚转 Roll", &roll, -180.0f, 180.0f, "%.1f°"))
+    {
+      ren->SetClipAngles(state.Yaw, state.Pitch, roll);
+      changed = true;
+    }
+
+    ImGui::Separator();
+    ImGui::TextDisabled("C：开关剖面　[ / ]：沿法向微调　Ctrl+单击滑条可输入数值");
+  }
+  ImGui::End();
+
+  if (!open)
+  {
+    state.PanelVisible = false;
+    changed = true;
+  }
+  if (changed && renWin->GetInteractor())
+  {
+    renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+  }
+}
+
+//----------------------------------------------------------------------------
 void vtkF3DImguiActor::RenderDropZone()
 {
   if (this->DropZoneVisible)

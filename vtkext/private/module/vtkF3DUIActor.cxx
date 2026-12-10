@@ -333,8 +333,9 @@ int vtkF3DUIActor::RenderOverlay(vtkViewport* vp)
     }
   }
 
-  // Measurement is independent of the other overlays.
+  // Measurement and clipping panels are independent of the other overlays.
   this->RenderMeasurement(renWin);
+  this->RenderClip(renWin);
 
   if (this->ConsoleBadgeEnabled)
   {

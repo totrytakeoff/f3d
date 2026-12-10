@@ -536,17 +536,29 @@ void window_impl::UpdateDynamicOptions()
   renderer->ShowEdge(opt.render.show_edges);
 
   int clipAxis = -1;
-  if (opt.render.clip.axis == "x")
+  if (opt.render.clip.axis == "x" || opt.render.clip.axis == "+x")
   {
     clipAxis = 0;
   }
-  else if (opt.render.clip.axis == "y")
+  else if (opt.render.clip.axis == "y" || opt.render.clip.axis == "+y")
   {
     clipAxis = 1;
   }
-  else if (opt.render.clip.axis == "z")
+  else if (opt.render.clip.axis == "z" || opt.render.clip.axis == "+z")
   {
     clipAxis = 2;
+  }
+  else if (opt.render.clip.axis == "-x")
+  {
+    clipAxis = 3;
+  }
+  else if (opt.render.clip.axis == "-y")
+  {
+    clipAxis = 4;
+  }
+  else if (opt.render.clip.axis == "-z")
+  {
+    clipAxis = 5;
   }
   renderer->SetClipFromOptions(clipAxis, opt.render.clip.offset);
   renderer->ShowTimer(opt.ui.fps);

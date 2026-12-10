@@ -324,6 +324,13 @@ protected:
   }
 
   /**
+   * Render the clipping plane UI widget
+   */
+  virtual void RenderClip(vtkOpenGLRenderWindow*)
+  {
+  }
+
+  /**
    * Render the filename UI widget
    */
   virtual void RenderFileName()

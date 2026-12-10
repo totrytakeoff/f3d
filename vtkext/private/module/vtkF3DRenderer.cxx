@@ -20,9 +20,11 @@
 
 #include <vtkActor.h>
 #include <vtkActorCollection.h>
+#include <vtkCellArray.h>
+#include <vtkCellPicker.h>
 #include <vtkDataAssembly.h>
-#include <vtkImplicitPlaneRepresentation.h>
-#include <vtkImplicitPlaneWidget2.h>
+#include <vtkPoints.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -2138,25 +2140,344 @@ void vtkF3DRenderer::ShowBindings(bool show)
   this->UIActor->SetBindingsVisibility(show);
 }
 
-//----------------------------------------------------------------------------
-//----------------------------------------------------------------------------
-void vtkF3DRenderer::SetClipAxis(int axis)
+namespace
 {
-  if (this->ClipAxis != axis)
+void ComputeClipFrame(
+  double yawDeg, double pitchDeg, double rollDeg, bool flipped, double u[3], double v[3], double n[3])
+{
+  constexpr double degToRad = 3.14159265358979323846 / 180.0;
+  const double cy = std::cos(yawDeg * degToRad);
+  const double sy = std::sin(yawDeg * degToRad);
+  const double cp = std::cos(pitchDeg * degToRad);
+  const double sp = std::sin(pitchDeg * degToRad);
+  const double cr = std::cos(rollDeg * degToRad);
+  const double sr = std::sin(rollDeg * degToRad);
+
+  // R = Rz(yaw) * Ry(pitch) * Rx(roll) applied to base frame (u0=X, v0=Y, n0=Z)
+  u[0] = cy * cp;
+  u[1] = sy * cp;
+  u[2] = -sp;
+
+  v[0] = cy * sp * sr - sy * cr;
+  v[1] = sy * sp * sr + cy * cr;
+  v[2] = cp * sr;
+
+  n[0] = cy * sp * cr + sy * sr;
+  n[1] = sy * sp * cr - cy * sr;
+  n[2] = cp * cr;
+
+  if (flipped)
   {
-    this->ClipAxis = axis;
+    n[0] = -n[0];
+    n[1] = -n[1];
+    n[2] = -n[2];
+  }
+}
+
+double WrapClipAngle(double deg)
+{
+  while (deg > 180.0)
+  {
+    deg -= 360.0;
+  }
+  while (deg < -180.0)
+  {
+    deg += 360.0;
+  }
+  return deg;
+}
+}
+
+//----------------------------------------------------------------------------
+vtkF3DRenderer::ClipState& vtkF3DRenderer::GetClipState()
+{
+  return this->Clip;
+}
+
+//----------------------------------------------------------------------------
+const vtkF3DRenderer::ClipState& vtkF3DRenderer::GetClipState() const
+{
+  return this->Clip;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::GetClipEnabled() const
+{
+  return this->Clip.Enabled;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::GetClipPickToPlace() const
+{
+  return this->Clip.PickToPlace;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::GetClipDragInViewport() const
+{
+  return this->Clip.DragInViewport;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::RefreshClipBounds()
+{
+  double bounds[6];
+  this->ComputeVisiblePropBounds(bounds);
+  if (bounds[0] <= bounds[1] && bounds[2] <= bounds[3] && bounds[4] <= bounds[5])
+  {
+    for (int i = 0; i < 6; ++i)
+    {
+      this->Clip.Bounds[i] = bounds[i];
+    }
+    this->Clip.BoundsValid = true;
+    if (!this->Clip.OriginInitialized)
+    {
+      this->Clip.Origin[0] = 0.5 * (bounds[0] + bounds[1]);
+      this->Clip.Origin[1] = 0.5 * (bounds[2] + bounds[3]);
+      this->Clip.Origin[2] = 0.5 * (bounds[4] + bounds[5]);
+      this->Clip.OriginInitialized = true;
+    }
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::GetClipEffectiveNormal(double normal[3]) const
+{
+  double u[3], v[3];
+  ComputeClipFrame(
+    this->Clip.Yaw, this->Clip.Pitch, this->Clip.Roll, this->Clip.Flipped, u, v, normal);
+}
+
+//----------------------------------------------------------------------------
+double vtkF3DRenderer::GetClipNormalOffset() const
+{
+  if (!this->Clip.BoundsValid)
+  {
+    return 0.0;
+  }
+  double n[3];
+  this->GetClipEffectiveNormal(n);
+  const double cx = 0.5 * (this->Clip.Bounds[0] + this->Clip.Bounds[1]);
+  const double cy = 0.5 * (this->Clip.Bounds[2] + this->Clip.Bounds[3]);
+  const double cz = 0.5 * (this->Clip.Bounds[4] + this->Clip.Bounds[5]);
+  return (this->Clip.Origin[0] - cx) * n[0] + (this->Clip.Origin[1] - cy) * n[1] +
+    (this->Clip.Origin[2] - cz) * n[2];
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetClipNormalOffset(double offset)
+{
+  this->RefreshClipBounds();
+  const double current = this->GetClipNormalOffset();
+  this->StepClipAlongNormal(offset - current);
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::StepClipAlongNormal(double distance)
+{
+  if (!this->Clip.Enabled || std::abs(distance) < 1e-12)
+  {
+    return;
+  }
+  this->RefreshClipBounds();
+  double n[3];
+  this->GetClipEffectiveNormal(n);
+  this->Clip.Origin[0] += distance * n[0];
+  this->Clip.Origin[1] += distance * n[1];
+  this->Clip.Origin[2] += distance * n[2];
+  this->ApplyClipping();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::StepClipNormalized(double fraction)
+{
+  if (!this->Clip.Enabled)
+  {
+    return;
+  }
+  this->RefreshClipBounds();
+  if (!this->Clip.BoundsValid)
+  {
+    return;
+  }
+  const double dx = this->Clip.Bounds[1] - this->Clip.Bounds[0];
+  const double dy = this->Clip.Bounds[3] - this->Clip.Bounds[2];
+  const double dz = this->Clip.Bounds[5] - this->Clip.Bounds[4];
+  const double diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+  this->StepClipAlongNormal(fraction * 0.5 * diag);
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetClipEnabled(bool enabled)
+{
+  this->Clip.Enabled = enabled;
+  if (enabled)
+  {
+    this->RefreshClipBounds();
+  }
+  this->ApplyClipping();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ToggleClipping()
+{
+  if (!this->Clip.Enabled)
+  {
+    this->Clip.Enabled = true;
+    this->Clip.PanelVisible = true;
+    this->RefreshClipBounds();
+  }
+  else
+  {
+    this->Clip.Enabled = false;
+    this->Clip.PanelVisible = false;
+  }
+  this->ApplyClipping();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetClipAxisPreset(int axis, bool flipped)
+{
+  if (axis < 0 || axis > 2)
+  {
+    this->SetClipEnabled(false);
+    return;
+  }
+  if (axis == 0)
+  {
+    this->Clip.Yaw = 0.0;
+    this->Clip.Pitch = 90.0;
+    this->Clip.Roll = 0.0;
+  }
+  else if (axis == 1)
+  {
+    this->Clip.Yaw = 0.0;
+    this->Clip.Pitch = 0.0;
+    this->Clip.Roll = -90.0;
+  }
+  else
+  {
+    this->Clip.Yaw = 0.0;
+    this->Clip.Pitch = 0.0;
+    this->Clip.Roll = 0.0;
+  }
+  this->Clip.Flipped = flipped;
+  this->Clip.Enabled = true;
+  this->RefreshClipBounds();
+  this->ApplyClipping();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::FlipClipPlane()
+{
+  this->Clip.Flipped = !this->Clip.Flipped;
+  if (this->Clip.Enabled)
+  {
     this->ApplyClipping();
   }
 }
 
 //----------------------------------------------------------------------------
-void vtkF3DRenderer::SetClipOffset(double offset)
+void vtkF3DRenderer::SetClipOrigin(double x, double y, double z)
 {
-  if (this->ClipOffset != offset)
+  this->Clip.Origin[0] = x;
+  this->Clip.Origin[1] = y;
+  this->Clip.Origin[2] = z;
+  this->Clip.OriginInitialized = true;
+  if (this->Clip.Enabled)
   {
-    this->ClipOffset = offset;
     this->ApplyClipping();
   }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetClipAngles(double yaw, double pitch, double roll)
+{
+  this->Clip.Yaw = WrapClipAngle(yaw);
+  this->Clip.Pitch = WrapClipAngle(pitch);
+  this->Clip.Roll = WrapClipAngle(roll);
+  if (this->Clip.Enabled)
+  {
+    this->ApplyClipping();
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetClipPlaneVisible(bool visible)
+{
+  this->Clip.PlaneVisible = visible;
+  this->ApplyClipping();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ResetClipPlane()
+{
+  this->Clip.OriginInitialized = false;
+  this->RefreshClipBounds();
+  this->Clip.Yaw = 0.0;
+  this->Clip.Pitch = 90.0;
+  this->Clip.Roll = 0.0;
+  this->Clip.Flipped = false;
+  this->ApplyClipping();
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::PickClipOrigin(int x, int y)
+{
+  if (!this->Clip.Enabled)
+  {
+    return false;
+  }
+  vtkNew<vtkCellPicker> picker;
+  picker->SetTolerance(0.005);
+  picker->Pick(x, y, 0, this);
+  vtkActor* pickedActor = picker->GetActor();
+  if (!pickedActor || pickedActor == this->ClipPlaneActor || pickedActor == this->ClipBorderActor)
+  {
+    return false;
+  }
+  double pos[3];
+  picker->GetPickPosition(pos);
+  this->Clip.Origin[0] = pos[0];
+  this->Clip.Origin[1] = pos[1];
+  this->Clip.Origin[2] = pos[2];
+  this->Clip.OriginInitialized = true;
+  this->ApplyClipping();
+  return true;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::UpdateClipping()
+{
+  this->ApplyClipping();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetClipAxis(int axis)
+{
+  if (axis < 0 || axis > 2)
+  {
+    this->SetClipEnabled(false);
+    return;
+  }
+  this->SetClipAxisPreset(axis, false);
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetClipOffset(double offset)
+{
+  this->RefreshClipBounds();
+  if (!this->Clip.BoundsValid)
+  {
+    return;
+  }
+  double n[3];
+  this->GetClipEffectiveNormal(n);
+  const double halfExtent = 0.5 *
+    (std::abs(n[0]) * (this->Clip.Bounds[1] - this->Clip.Bounds[0]) +
+      std::abs(n[1]) * (this->Clip.Bounds[3] - this->Clip.Bounds[2]) +
+      std::abs(n[2]) * (this->Clip.Bounds[5] - this->Clip.Bounds[4]));
+  this->SetClipNormalOffset(offset * halfExtent);
 }
 
 //----------------------------------------------------------------------------
@@ -2169,71 +2490,109 @@ void vtkF3DRenderer::SetClipFromOptions(int axis, double offset)
   this->LastOptionClipAxis = axis;
   this->LastOptionClipOffset = offset;
 
-  this->ClipAxis = axis;
-  this->ClipOffset = offset;
-  this->ApplyClipping();
+  if (axis < 0)
+  {
+    this->SetClipEnabled(false);
+    return;
+  }
+  const bool flipped = axis >= 3;
+  const int baseAxis = flipped ? (axis - 3) : axis;
+  if (baseAxis < 0 || baseAxis > 2)
+  {
+    this->SetClipEnabled(false);
+    return;
+  }
+  this->SetClipAxisPreset(baseAxis, flipped);
+  this->SetClipOffset(offset);
 }
 
 //----------------------------------------------------------------------------
-void vtkF3DRenderer::EnsureClipWidget()
+void vtkF3DRenderer::UpdateClipPlaneVisual(const double u[3], const double v[3])
 {
-  if (this->ClipWidgetInitialized)
+  const bool show = this->Clip.Enabled && this->Clip.PlaneVisible && this->Clip.BoundsValid;
+  if (!show)
   {
-    return;
-  }
-
-  vtkRenderWindow* renWin = this->GetRenderWindow();
-  vtkRenderWindowInteractor* iren = renWin ? renWin->GetInteractor() : nullptr;
-  if (!iren)
-  {
-    return;
-  }
-
-  this->ClipRep->SetPlaceFactor(1.0);
-  this->ClipRep->SetOutlineTranslation(false);
-  this->ClipRep->SetScaleEnabled(false);
-  this->ClipRep->SetDrawPlane(true);
-  this->ClipRep->SetDrawOutline(true);
-  this->ClipRep->SetTubing(false);
-
-  this->ClipWidget->SetInteractor(iren);
-  this->ClipWidget->SetRepresentation(this->ClipRep);
-
-  this->ClipWidgetCallback->SetClientData(this);
-  this->ClipWidgetCallback->SetCallback(
-    [](vtkObject*, unsigned long, void* clientData, void*)
+    if (this->ClipPlaneActor)
     {
-      static_cast<vtkF3DRenderer*>(clientData)->OnClipWidgetInteraction();
-    });
-  this->ClipWidget->AddObserver(vtkCommand::InteractionEvent, this->ClipWidgetCallback);
-
-  this->ClipWidgetInitialized = true;
-}
-
-//----------------------------------------------------------------------------
-void vtkF3DRenderer::OnClipWidgetInteraction()
-{
-  if (this->ClipAxis < 0 || this->ClipAxis > 2)
-  {
+      this->ClipPlaneActor->SetVisibility(false);
+    }
+    if (this->ClipBorderActor)
+    {
+      this->ClipBorderActor->SetVisibility(false);
+    }
     return;
   }
 
-  vtkNew<vtkPlane> plane;
-  this->ClipRep->GetPlane(plane);
+  const double dx = this->Clip.Bounds[1] - this->Clip.Bounds[0];
+  const double dy = this->Clip.Bounds[3] - this->Clip.Bounds[2];
+  const double dz = this->Clip.Bounds[5] - this->Clip.Bounds[4];
+  const double halfSize = std::max(1e-3, 0.55 * std::sqrt(dx * dx + dy * dy + dz * dz));
 
-  double bounds[6];
-  this->ComputeVisiblePropBounds(bounds);
-  const double half = 0.5 * (bounds[2 * this->ClipAxis + 1] - bounds[2 * this->ClipAxis]);
-  if (half > 0.0)
+  vtkNew<vtkPoints> points;
+  points->SetNumberOfPoints(4);
+  const double signs[4][2] = { { -1.0, -1.0 }, { 1.0, -1.0 }, { 1.0, 1.0 }, { -1.0, 1.0 } };
+  for (int i = 0; i < 4; ++i)
   {
-    double origin[3];
-    plane->GetOrigin(origin);
-    this->ClipOffset = (origin[this->ClipAxis] -
-                         0.5 * (bounds[2 * this->ClipAxis] + bounds[2 * this->ClipAxis + 1])) /
-      half;
+    const double su = signs[i][0] * halfSize;
+    const double sv = signs[i][1] * halfSize;
+    points->SetPoint(i, this->Clip.Origin[0] + su * u[0] + sv * v[0],
+      this->Clip.Origin[1] + su * u[1] + sv * v[1], this->Clip.Origin[2] + su * u[2] + sv * v[2]);
   }
-  this->ApplyClipping();
-  this->GetRenderWindow()->Render();
+
+  vtkNew<vtkCellArray> quadCells;
+  const vtkIdType quadIds[4] = { 0, 1, 2, 3 };
+  quadCells->InsertNextCell(4, quadIds);
+
+  vtkNew<vtkPolyData> quadPoly;
+  quadPoly->SetPoints(points);
+  quadPoly->SetPolys(quadCells);
+
+  vtkNew<vtkCellArray> lineCells;
+  const vtkIdType lineIds[5] = { 0, 1, 2, 3, 0 };
+  lineCells->InsertNextCell(5, lineIds);
+
+  vtkNew<vtkPolyData> borderPoly;
+  borderPoly->SetPoints(points);
+  borderPoly->SetLines(lineCells);
+
+  if (!this->ClipPlaneActor)
+  {
+    vtkNew<vtkPolyDataMapper> mapper;
+    mapper->SetInputData(quadPoly);
+    this->ClipPlaneActor = vtkSmartPointer<vtkActor>::New();
+    this->ClipPlaneActor->SetMapper(mapper);
+    this->ClipPlaneActor->SetPickable(false);
+    this->ClipPlaneActor->SetUseBounds(false);
+    this->ClipPlaneActor->GetProperty()->SetColor(0.24, 0.72, 1.0);
+    this->ClipPlaneActor->GetProperty()->SetOpacity(0.16);
+    this->ClipPlaneActor->GetProperty()->LightingOff();
+    this->AddActor(this->ClipPlaneActor);
+  }
+  else
+  {
+    vtkPolyDataMapper::SafeDownCast(this->ClipPlaneActor->GetMapper())->SetInputData(quadPoly);
+  }
+
+  if (!this->ClipBorderActor)
+  {
+    vtkNew<vtkPolyDataMapper> borderMapper;
+    borderMapper->SetInputData(borderPoly);
+    this->ClipBorderActor = vtkSmartPointer<vtkActor>::New();
+    this->ClipBorderActor->SetMapper(borderMapper);
+    this->ClipBorderActor->SetPickable(false);
+    this->ClipBorderActor->SetUseBounds(false);
+    this->ClipBorderActor->GetProperty()->SetColor(0.35, 0.86, 1.0);
+    this->ClipBorderActor->GetProperty()->SetLineWidth(1.5);
+    this->ClipBorderActor->GetProperty()->LightingOff();
+    this->AddActor(this->ClipBorderActor);
+  }
+  else
+  {
+    vtkPolyDataMapper::SafeDownCast(this->ClipBorderActor->GetMapper())->SetInputData(borderPoly);
+  }
+
+  this->ClipPlaneActor->SetVisibility(true);
+  this->ClipBorderActor->SetVisibility(true);
 }
 
 //----------------------------------------------------------------------------
@@ -2245,15 +2604,19 @@ void vtkF3DRenderer::ApplyClipping()
     return;
   }
 
-  if (this->ClipAxis < 0 || this->ClipAxis > 2)
+  if (!this->Clip.Enabled)
   {
-    if (this->ClipWidgetInitialized)
-    {
-      this->ClipWidget->SetEnabled(false);
-    }
+    double u[3] = { 1.0, 0.0, 0.0 };
+    double v[3] = { 0.0, 1.0, 0.0 };
+    this->UpdateClipPlaneVisual(u, v);
+
     actors->InitTraversal();
     while (vtkActor* actor = actors->GetNextActor())
     {
+      if (actor == this->ClipPlaneActor || actor == this->ClipBorderActor)
+      {
+        continue;
+      }
       if (actor->GetMapper())
       {
         actor->GetMapper()->RemoveAllClippingPlanes();
@@ -2262,48 +2625,35 @@ void vtkF3DRenderer::ApplyClipping()
     return;
   }
 
-  double bounds[6];
-  this->ComputeVisiblePropBounds(bounds);
-  if (bounds[0] > bounds[1])
+  this->RefreshClipBounds();
+  if (!this->Clip.BoundsValid)
   {
     return;
   }
 
-  const double halfExtent = 0.5 * (bounds[2 * this->ClipAxis + 1] - bounds[2 * this->ClipAxis]);
-  double normal[3] = { 0.0, 0.0, 0.0 };
-  normal[this->ClipAxis] = 1.0;
-  double origin[3] = { 0.5 * (bounds[0] + bounds[1]), 0.5 * (bounds[2] + bounds[3]),
-    0.5 * (bounds[4] + bounds[5]) };
-  origin[this->ClipAxis] += this->ClipOffset * halfExtent;
+  double u[3], v[3], normal[3];
+  ComputeClipFrame(
+    this->Clip.Yaw, this->Clip.Pitch, this->Clip.Roll, this->Clip.Flipped, u, v, normal);
 
   this->ClipPlane->SetNormal(normal);
-  this->ClipPlane->SetOrigin(origin);
+  this->ClipPlane->SetOrigin(this->Clip.Origin);
   this->ClipPlanes->RemoveAllItems();
   this->ClipPlanes->AddItem(this->ClipPlane);
 
   actors->InitTraversal();
   while (vtkActor* actor = actors->GetNextActor())
   {
+    if (actor == this->ClipPlaneActor || actor == this->ClipBorderActor)
+    {
+      continue;
+    }
     if (vtkMapper* mapper = actor->GetMapper())
     {
       mapper->SetClippingPlanes(this->ClipPlanes);
     }
   }
 
-  this->EnsureClipWidget();
-  if (this->ClipWidgetInitialized)
-  {
-    this->ClipRep->SetNormal(normal);
-    this->ClipRep->SetOrigin(origin);
-    if (!this->ClipWidget->GetEnabled())
-    {
-      // PlaceWidget computes the widget bounds from the scene, it must run before enabling
-      this->ClipRep->PlaceWidget(bounds);
-      this->ClipRep->SetNormal(normal);
-      this->ClipRep->SetOrigin(origin);
-    }
-    this->ClipWidget->SetEnabled(true);
-  }
+  this->UpdateClipPlaneVisual(u, v);
 }
 
 //----------------------------------------------------------------------------

@@ -345,6 +345,20 @@ protected:
   }
 
   /**
+   * Render the selected part properties / BOM card
+   */
+  virtual void RenderPartProperties(vtkOpenGLRenderWindow*)
+  {
+  }
+
+  /**
+   * Render the exploded view control panel
+   */
+  virtual void RenderExplode(vtkOpenGLRenderWindow*)
+  {
+  }
+
+  /**
    * Render the filename UI widget
    */
   virtual void RenderFileName()

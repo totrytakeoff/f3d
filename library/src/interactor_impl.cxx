@@ -1061,11 +1061,12 @@ interactor& interactor_impl::initCommands()
     {
       check_args(args, 1, "measure_mode");
       const std::vector<std::string> names = { "distance", "angle", "circle", "rim", "planes",
-        "gap" };
+        "gap", "point_plane", "hole_center" };
       const auto found = std::find(names.begin(), names.end(), args[0]);
       if (found == names.end())
       {
-        throw std::invalid_argument("measure_mode: distance|angle|circle|rim|planes|gap");
+        throw std::invalid_argument(
+          "measure_mode: distance|angle|circle|rim|planes|gap|point_plane|hole_center");
       }
       if (auto* ren = measurementRenderer())
       {

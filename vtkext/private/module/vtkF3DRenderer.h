@@ -196,6 +196,44 @@ public:
   void RequestContextMenu();
   bool ConsumeContextMenuRequest();
 
+  // P1: Part properties, auto-color by part, and exploded view
+  struct PartPropertiesInfo
+  {
+    std::string Title;
+    std::string AssemblyPath;
+    int SelectedNodeCount = 0;
+    int ActorCount = 0;
+    long long TriangleCount = 0;
+    long long VertexCount = 0;
+    double BoundsMin[3] = { 0.0, 0.0, 0.0 };
+    double BoundsMax[3] = { 0.0, 0.0, 0.0 };
+    double Size[3] = { 0.0, 0.0, 0.0 };
+    double Center[3] = { 0.0, 0.0, 0.0 };
+    double Diagonal = 0.0;
+    bool BoundsValid = false;
+    bool HasMaterial = false;
+    double Color[3] = { 0.8, 0.8, 0.8 };
+    double Opacity = 1.0;
+    double Metallic = 0.0;
+    double Roughness = 0.5;
+  };
+  bool GetSelectedPartProperties(PartPropertiesInfo& info) const;
+  bool GetPropertiesPanelVisible() const;
+  void SetPropertiesPanelVisible(bool visible);
+
+  bool GetAutoColorByPart() const;
+  void SetAutoColorByPart(bool enabled);
+
+  struct ExplodeState
+  {
+    bool PanelVisible = false;
+    double Factor = 0.0;
+    int Mode = 0; // 0=Radial, 1=X, 2=Y, 3=Z
+  };
+  ExplodeState& GetExplodeState();
+  void SetExplodeFactor(double factor, int mode);
+  void ResetExplode();
+
   /**
    * Measurement mode: two clicks on the model surface display the distance between them.
    * AddMeasurePoint starts a new measurement once two points are already set.
@@ -969,6 +1007,20 @@ private:
   std::vector<vtkSmartPointer<vtkActor>> SelectionOutlines;
   std::map<vtkActor*, ActorMaterialBackup> OriginalActorMaterials;
   bool ContextMenuRequested = false;
+  bool PropertiesPanelVisible = false;
+
+  bool AutoColorEnabled = false;
+  std::map<vtkActor*, std::array<double, 3>> AutoColorBackups;
+
+  ExplodeState Explode;
+  struct ExplodeActorBackup
+  {
+    bool HasUserMatrix = false;
+    double OrigTranslation[3] = { 0.0, 0.0, 0.0 };
+    double OffsetDir[3] = { 0.0, 0.0, 0.0 };
+  };
+  std::map<vtkActor*, ExplodeActorBackup> ExplodeBackups;
+  void EnsureExplodeBackups();
 
   struct MeasurementInternals;
   std::shared_ptr<MeasurementInternals> Measurement;

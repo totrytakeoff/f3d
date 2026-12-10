@@ -69,6 +69,8 @@ private:
   void RenderClip(vtkOpenGLRenderWindow* renWin) override;
   void RenderToolbar(vtkOpenGLRenderWindow* renWin) override;
   void RenderContextMenu(vtkOpenGLRenderWindow* renWin) override;
+  void RenderPartProperties(vtkOpenGLRenderWindow* renWin) override;
+  void RenderExplode(vtkOpenGLRenderWindow* renWin) override;
 
   /**
    * Render the filename UI widget

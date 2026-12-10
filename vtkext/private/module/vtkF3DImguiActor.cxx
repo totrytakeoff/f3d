@@ -922,7 +922,8 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
   if (value.Valid)
   {
     if (state.Tool == Mode::Distance || state.Tool == Mode::Gap ||
-      (state.Tool == Mode::Planes && value.HasLength))
+      (state.Tool == Mode::Planes && value.HasLength) || state.Tool == Mode::PointToPlane ||
+      state.Tool == Mode::HoleCenterDistance)
     {
       line(value.A, value.B, colors[0]);
       std::ostringstream caption;
@@ -953,9 +954,8 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
         }
       }
     }
-    if (value.Ring.Valid)
+    auto drawRing = [&](const Circle& circle, const char* centerLabel, ImU32 ringColor)
     {
-      const auto& circle = value.Ring;
       Vec u =
         Cross(circle.Normal, std::abs(circle.Normal[0]) < 0.9 ? Vec{ 1, 0, 0 } : Vec{ 0, 1, 0 });
       u = Mul(u, 1 / Norm(u));
@@ -966,11 +966,19 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
         const double angle = 2 * std::acos(-1.) * i / 96;
         const Vec next = Add(
           circle.Center, Mul(Add(Mul(u, std::cos(angle)), Mul(v, std::sin(angle))), circle.Radius));
-        line(previous, next, colors[2]);
+        line(previous, next, ringColor);
         previous = next;
       }
-      line(circle.Center, Add(circle.Center, Mul(u, circle.Radius)), colors[2]);
-      label(circle.Center, "圆心", colors[2]);
+      line(circle.Center, Add(circle.Center, Mul(u, circle.Radius)), ringColor);
+      label(circle.Center, centerLabel, ringColor);
+    };
+    if (value.Ring.Valid)
+    {
+      drawRing(value.Ring, state.Tool == Mode::HoleCenterDistance ? "孔1圆心" : "圆心", colors[2]);
+    }
+    if (value.Ring2.Valid)
+    {
+      drawRing(value.Ring2, "孔2圆心", colors[1]);
     }
   }
 
@@ -987,7 +995,7 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
   {
     int tool = static_cast<int>(state.Tool);
     if (ImGui::Combo("测量方式", &tool,
-          "两点距离\0三点夹角（P2为顶点）\0三点定圆\0圆边拟合（单击）\0平面关系\0最小表面距离\0"))
+          "两点距离\0三点夹角（P2为顶点）\0三点定圆\0圆边拟合（单击）\0平面关系\0最小表面距离\0点到面距离\0两孔中心距\0"))
     {
       ren->SetMeasureMode(static_cast<Mode>(tool));
     }
@@ -997,8 +1005,8 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
       ren->SetMeasuring(active);
     }
     ImGui::SameLine();
-    ImGui::BeginDisabled(
-      state.Tool == Mode::Planes || state.Tool == Mode::Gap || state.Tool == Mode::Rim);
+    ImGui::BeginDisabled(state.Tool == Mode::Planes || state.Tool == Mode::Gap ||
+      state.Tool == Mode::Rim || state.Tool == Mode::HoleCenterDistance);
     ImGui::Checkbox("吸附网格顶点", &state.SnapVertices);
     if (ImGui::IsItemHovered())
     {
@@ -1432,9 +1440,28 @@ void vtkF3DImguiActor::RenderToolbar(vtkOpenGLRenderWindow* renWin)
     {
       triggerCmd("measure");
     }
+    ImGui::SameLine();
+    if (toggleBtn("属性", ren->GetPropertiesPanelVisible()))
+    {
+      ren->SetPropertiesPanelVisible(!ren->GetPropertiesPanelVisible());
+      renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+    }
+    ImGui::SameLine();
+    auto& explode = ren->GetExplodeState();
+    if (toggleBtn("爆炸", explode.PanelVisible || explode.Factor > 0.0))
+    {
+      explode.PanelVisible = !explode.PanelVisible;
+      renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+    }
 
     ImGui::SameLine();
     ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    if (toggleBtn("分件着色", ren->GetAutoColorByPart()))
+    {
+      ren->SetAutoColorByPart(!ren->GetAutoColorByPart());
+      renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+    }
     ImGui::SameLine();
     if (ImGui::SmallButton("边线"))
     {
@@ -1547,6 +1574,12 @@ void vtkF3DImguiActor::RenderContextMenu(vtkOpenGLRenderWindow* renWin)
         renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
       }
 
+      if (ImGui::MenuItem("查看零件属性"))
+      {
+        ren->SetPropertiesPanelVisible(true);
+        renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+      }
+
       double curColor[3] = { 0.8, 0.8, 0.8 };
       double curOpacity = 1.0;
       double curMetallic = 0.0;
@@ -1614,6 +1647,154 @@ void vtkF3DImguiActor::RenderContextMenu(vtkOpenGLRenderWindow* renWin)
     }
 
     ImGui::EndPopup();
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
+{
+  auto* ren = vtkF3DRenderer::SafeDownCast(renWin->GetRenderers()->GetFirstRenderer());
+  if (!ren || !ren->GetPropertiesPanelVisible())
+  {
+    return;
+  }
+
+  const auto* viewport = ImGui::GetMainViewport();
+  constexpr float margin = F3DStyle::GetDefaultMargin();
+  ImGui::SetNextWindowPos(
+    ImVec2(viewport->WorkPos.x + margin, viewport->WorkPos.y + viewport->WorkSize.y - margin),
+    ImGuiCond_FirstUseEver, ImVec2(0.0f, 1.0f));
+  ImGui::SetNextWindowSizeConstraints(ImVec2(320, 80), ImVec2(480, 420));
+  ImGui::SetNextWindowSize(ImVec2(360, 0), ImGuiCond_FirstUseEver);
+
+  bool open = true;
+  if (ImGui::Begin("零件属性###PartProperties", &open,
+        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+  {
+    vtkF3DRenderer::PartPropertiesInfo info;
+    if (!ren->GetSelectedPartProperties(info))
+    {
+      ImGui::TextDisabled("请在视口或装配树中选择一个或多个零件");
+    }
+    else
+    {
+      ImGui::TextWrapped("%s", info.Title.c_str());
+      if (!info.AssemblyPath.empty())
+      {
+        ImGui::TextDisabled("路径：%s", info.AssemblyPath.c_str());
+      }
+      ImGui::Separator();
+      if (info.BoundsValid)
+      {
+        ImGui::Text("包围盒尺寸：%.2f × %.2f × %.2f", info.Size[0], info.Size[1], info.Size[2]);
+        ImGui::Text("对角线长度：%.2f", info.Diagonal);
+        ImGui::Text("中心坐标：(%.2f, %.2f, %.2f)", info.Center[0], info.Center[1], info.Center[2]);
+      }
+      ImGui::Text("网格规模：%lld 三角面 / %lld 顶点（%d 对象）", info.TriangleCount,
+        info.VertexCount, info.ActorCount);
+      if (info.HasMaterial)
+      {
+        ImGui::Separator();
+        ImVec4 swatch(static_cast<float>(info.Color[0]), static_cast<float>(info.Color[1]),
+          static_cast<float>(info.Color[2]), static_cast<float>(info.Opacity));
+        ImGui::ColorButton("##prop_swatch", swatch, ImGuiColorEditFlags_NoTooltip, ImVec2(18, 18));
+        ImGui::SameLine();
+        ImGui::Text("不透明度 %.2f  金属度 %.2f  粗糙度 %.2f", info.Opacity, info.Metallic,
+          info.Roughness);
+      }
+      ImGui::Separator();
+      if (ImGui::SmallButton("复制属性"))
+      {
+        std::ostringstream ss;
+        ss << std::fixed << std::setprecision(2);
+        ss << "零件：" << info.Title << '\n';
+        if (!info.AssemblyPath.empty())
+        {
+          ss << "路径：" << info.AssemblyPath << '\n';
+        }
+        if (info.BoundsValid)
+        {
+          ss << "包围盒尺寸：" << info.Size[0] << " x " << info.Size[1] << " x " << info.Size[2]
+             << '\n';
+          ss << "对角线：" << info.Diagonal << '\n';
+          ss << "中心：(" << info.Center[0] << ", " << info.Center[1] << ", " << info.Center[2]
+             << ")\n";
+        }
+        ss << "网格：" << info.TriangleCount << " 三角面 / " << info.VertexCount << " 顶点\n";
+        ImGui::SetClipboardText(ss.str().c_str());
+      }
+    }
+  }
+  ImGui::End();
+
+  if (!open)
+  {
+    ren->SetPropertiesPanelVisible(false);
+    if (renWin->GetInteractor())
+    {
+      renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+    }
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DImguiActor::RenderExplode(vtkOpenGLRenderWindow* renWin)
+{
+  auto* ren = vtkF3DRenderer::SafeDownCast(renWin->GetRenderers()->GetFirstRenderer());
+  if (!ren)
+  {
+    return;
+  }
+  auto& state = ren->GetExplodeState();
+  if (!state.PanelVisible)
+  {
+    return;
+  }
+
+  const auto* viewport = ImGui::GetMainViewport();
+  constexpr float margin = F3DStyle::GetDefaultMargin();
+  ImGui::SetNextWindowPos(
+    ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + 46.0f),
+    ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.0f));
+  ImGui::SetNextWindowSize(ImVec2(320, 0), ImGuiCond_FirstUseEver);
+
+  bool open = true;
+  bool changed = false;
+  if (ImGui::Begin("爆炸视图###ExplodeView", &open,
+        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+  {
+    int mode = state.Mode;
+    ImGui::SetNextItemWidth(-80.0f);
+    if (ImGui::Combo("爆炸方式", &mode, "径向爆炸\0仅 X 轴\0仅 Y 轴\0仅 Z 轴\0"))
+    {
+      ren->SetExplodeFactor(state.Factor, mode);
+      changed = true;
+    }
+
+    float factor = static_cast<float>(state.Factor);
+    ImGui::SetNextItemWidth(-80.0f);
+    if (ImGui::SliderFloat("爆炸系数", &factor, 0.0f, 2.0f, "%.2f"))
+    {
+      ren->SetExplodeFactor(factor, state.Mode);
+      changed = true;
+    }
+
+    if (ImGui::Button("复位归位"))
+    {
+      ren->ResetExplode();
+      changed = true;
+    }
+  }
+  ImGui::End();
+
+  if (!open)
+  {
+    state.PanelVisible = false;
+    changed = true;
+  }
+  if (changed && renWin->GetInteractor())
+  {
+    renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
   }
 }
 

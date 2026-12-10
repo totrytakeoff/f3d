@@ -17,7 +17,9 @@ enum class Mode
   Circle,
   Rim,
   Planes,
-  Gap
+  Gap,
+  PointToPlane,
+  HoleCenterDistance
 };
 enum class Unit
 {
@@ -26,14 +28,6 @@ enum class Unit
   Centimeter,
   Meter,
   Inch
-};
-
-struct Sample
-{
-  Vec Position{};
-  Vec Normal{};
-  std::string Object;
-  std::string Kind = "表面";
 };
 
 struct Circle
@@ -45,6 +39,15 @@ struct Circle
   bool Valid = false;
 };
 
+struct Sample
+{
+  Vec Position{};
+  Vec Normal{};
+  std::string Object;
+  std::string Kind = "表面";
+  Circle FittedRing;
+};
+
 struct Result
 {
   bool Valid = false;
@@ -53,6 +56,7 @@ struct Result
   double Length = 0;
   double Degrees = 0;
   Circle Ring;
+  Circle Ring2;
   Vec A{};
   Vec B{};
   std::string Message;

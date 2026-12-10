@@ -164,6 +164,10 @@ const char* ModeName(Mode mode)
       return "平面关系";
     case Mode::Gap:
       return "最小表面距离";
+    case Mode::PointToPlane:
+      return "点到面距离";
+    case Mode::HoleCenterDistance:
+      return "两孔中心距";
   }
   return "未知";
 }
@@ -353,6 +357,43 @@ void Session::Recompute()
       Value.Message = "两平面不平行：显示夹角，不存在恒定间距";
     }
   }
+  else if (Tool == Mode::PointToPlane)
+  {
+    Vec n = Points[1].Normal;
+    if (Norm(n) <= 0)
+    {
+      Value.Message = "第 2 点请在表面上点选，以获取目标平面法向";
+      return;
+    }
+    n = Mul(n, 1 / Norm(n));
+    const double signedDist = Dot(Sub(a, b), n);
+    Value.A = a;
+    Value.B = Sub(a, Mul(n, signedDist));
+    Value.Length = std::abs(signedDist);
+    Value.HasLength = Value.Valid = true;
+  }
+  else if (Tool == Mode::HoleCenterDistance)
+  {
+    if (!Points[0].FittedRing.Valid || !Points[1].FittedRing.Valid)
+    {
+      Value.Message = "请依次单击两个闭合圆孔边";
+      return;
+    }
+    Value.Ring = Points[0].FittedRing;
+    Value.Ring2 = Points[1].FittedRing;
+    Value.A = Value.Ring.Center;
+    Value.B = Value.Ring2.Center;
+    Value.Length = Norm(Sub(Value.B, Value.A));
+    Value.HasLength = Value.Valid = true;
+    if (Norm(Value.Ring.Normal) > 0 && Norm(Value.Ring2.Normal) > 0)
+    {
+      const Vec n1 = Mul(Value.Ring.Normal, 1 / Norm(Value.Ring.Normal));
+      const Vec n2 = Mul(Value.Ring2.Normal, 1 / Norm(Value.Ring2.Normal));
+      const double cosine = std::clamp(std::abs(Dot(n1, n2)), 0.0, 1.0);
+      Value.Degrees = std::acos(cosine) * 180 / std::acos(-1.0);
+      Value.HasAngle = true;
+    }
+  }
 }
 double Session::DisplayLength(double value) const
 {
@@ -374,32 +415,45 @@ std::string Session::Report() const
   {
     if (Value.HasLength)
     {
-      out << (Value.Ring.Valid ? "直径：" : "距离：") << DisplayLength(Value.Length) << ' '
-          << LengthUnitName() << '\n';
+      const char* lenLabel = (Tool == Mode::Circle || Tool == Mode::Rim) ? "直径："
+        : (Tool == Mode::HoleCenterDistance)                             ? "中心距："
+        : (Tool == Mode::PointToPlane)                                   ? "垂直距离："
+                                                                         : "距离：";
+      out << lenLabel << DisplayLength(Value.Length) << ' ' << LengthUnitName() << '\n';
     }
     if (Value.HasAngle)
     {
-      out << "夹角：" << Value.Degrees << " °\n";
+      out << (Tool == Mode::HoleCenterDistance ? "轴线夹角：" : "夹角：") << Value.Degrees
+          << " °\n";
     }
-    if (Value.Ring.Valid)
+    if (Value.Ring.Valid && Tool != Mode::HoleCenterDistance)
     {
       out << "半径：" << DisplayLength(Value.Ring.Radius) << ' ' << LengthUnitName() << '\n';
       out << "圆心：" << DisplayLength(Value.Ring.Center[0]) << ", "
           << DisplayLength(Value.Ring.Center[1]) << ", " << DisplayLength(Value.Ring.Center[2])
           << ' ' << LengthUnitName() << '\n';
     }
-    if (Tool == Mode::Distance || Tool == Mode::Gap || Tool == Mode::Planes)
+    if (Tool == Mode::HoleCenterDistance && Value.Ring.Valid && Value.Ring2.Valid)
+    {
+      out << "孔 1 直径：" << DisplayLength(2 * Value.Ring.Radius) << "  孔 2 直径："
+          << DisplayLength(2 * Value.Ring2.Radius) << ' ' << LengthUnitName() << '\n';
+    }
+    if (Tool == Mode::Distance || Tool == Mode::Gap || Tool == Mode::Planes ||
+      Tool == Mode::PointToPlane || Tool == Mode::HoleCenterDistance)
     {
       const Vec d = Sub(Value.B, Value.A);
       out << "dX: " << DisplayLength(d[0]) << "  dY: " << DisplayLength(d[1])
           << "  dZ: " << DisplayLength(d[2]) << ' ' << LengthUnitName() << '\n';
     }
-    if (Tool == Mode::Gap || (Tool == Mode::Planes && Value.HasLength))
+    if (Tool == Mode::Gap || (Tool == Mode::Planes && Value.HasLength) ||
+      Tool == Mode::PointToPlane)
     {
-      out << "结果点 A：" << DisplayLength(Value.A[0]) << ", " << DisplayLength(Value.A[1]) << ", "
-          << DisplayLength(Value.A[2]) << ' ' << LengthUnitName() << '\n';
-      out << "结果点 B：" << DisplayLength(Value.B[0]) << ", " << DisplayLength(Value.B[1]) << ", "
-          << DisplayLength(Value.B[2]) << ' ' << LengthUnitName() << '\n';
+      out << (Tool == Mode::PointToPlane ? "测量点：" : "结果点 A：") << DisplayLength(Value.A[0])
+          << ", " << DisplayLength(Value.A[1]) << ", " << DisplayLength(Value.A[2]) << ' '
+          << LengthUnitName() << '\n';
+      out << (Tool == Mode::PointToPlane ? "平面垂足：" : "结果点 B：") << DisplayLength(Value.B[0])
+          << ", " << DisplayLength(Value.B[1]) << ", " << DisplayLength(Value.B[2]) << ' '
+          << LengthUnitName() << '\n';
     }
   }
   for (std::size_t i = 0; i < Points.size(); ++i)

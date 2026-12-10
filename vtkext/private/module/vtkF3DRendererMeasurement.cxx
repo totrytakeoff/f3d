@@ -387,7 +387,7 @@ bool vtkF3DRenderer::PickMeasurement(int x, int y)
     const Vec c = TransformMeasurementPoint(actor, cell->GetPoints()->GetPoint(2));
     sample.Normal = Cross(Sub(b, a), Sub(c, a));
   }
-  if (state.Tool == Mode::Rim)
+  if (state.Tool == Mode::Rim || state.Tool == Mode::HoleCenterDistance)
   {
     auto* geometry = this->Measurement->GetGeometry(actor, false);
     if (!geometry)
@@ -422,6 +422,15 @@ bool vtkF3DRenderer::PickMeasurement(int x, int y)
       state.Value.Message = "此处未识别到闭合圆边，请靠近圆边点选或使用三点定圆";
       return false;
     }
+    if (state.Tool == Mode::HoleCenterDistance)
+    {
+      sample.Position = selected.Center;
+      sample.Normal = selected.Normal;
+      sample.Kind = "圆孔圆心";
+      sample.FittedRing = selected;
+      state.AddPoint(sample);
+      return true;
+    }
     state.AddPoint(sample);
     state.Value = {};
     state.Value.Valid = state.Value.HasLength = true;
@@ -429,8 +438,11 @@ bool vtkF3DRenderer::PickMeasurement(int x, int y)
     state.Value.Length = 2 * selected.Radius;
     return true;
   }
+  const bool snapForPointToPlane = state.Tool == Mode::PointToPlane &&
+    (state.ReplacePoint == 0 || (state.ReplacePoint < 0 && state.Points.size() != 1));
   if (state.SnapVertices &&
-    (state.Tool == Mode::Distance || state.Tool == Mode::Angle || state.Tool == Mode::Circle) &&
+    (state.Tool == Mode::Distance || state.Tool == Mode::Angle || state.Tool == Mode::Circle ||
+      snapForPointToPlane) &&
     cell)
   {
     double best = 10 * 10;

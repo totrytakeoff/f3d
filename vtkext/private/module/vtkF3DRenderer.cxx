@@ -3,6 +3,7 @@
 #include "F3DCheckerBoard.h"
 #include "F3DColoringInfoHandler.h"
 #include "F3DDefaultHDRI.h"
+#include "F3DLocalization.h"
 #include "F3DLog.h"
 #include "F3DUtils.h"
 #include "vtkF3DCachedLUTTexture.h"
@@ -2999,6 +3000,439 @@ bool vtkF3DRenderer::ConsumeContextMenuRequest()
   const bool was = this->ContextMenuRequested;
   this->ContextMenuRequested = false;
   return was;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::GetPropertiesPanelVisible() const
+{
+  return this->PropertiesPanelVisible;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetPropertiesPanelVisible(bool visible)
+{
+  this->PropertiesPanelVisible = visible;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::GetSelectedPartProperties(PartPropertiesInfo& out) const
+{
+  if (!this->Importer)
+  {
+    return false;
+  }
+  const auto& selected = this->Importer->GetSelectedNodes();
+  if (selected.empty())
+  {
+    return false;
+  }
+
+  out = PartPropertiesInfo{};
+  out.SelectedNodeCount = static_cast<int>(selected.size());
+
+  if (selected.size() == 1)
+  {
+    const auto [impIdx, nodeId] = selected[0];
+    if (impIdx >= 0 && impIdx < this->Importer->GetImporterInfoCount())
+    {
+      const auto& info = this->Importer->GetImporterInfo(impIdx);
+      vtkDataAssembly* assembly = info.DataAssembly;
+      out.Title = F3DLocalization::ModelLabel(vtkF3DMetaImporter::GetNodeLabel(assembly, nodeId));
+      std::vector<std::string> chain;
+      for (int cur = nodeId; cur >= 0; cur = assembly->GetParent(cur))
+      {
+        const std::string lbl =
+          F3DLocalization::ModelLabel(vtkF3DMetaImporter::GetNodeLabel(assembly, cur));
+        if (!lbl.empty())
+        {
+          chain.push_back(lbl);
+        }
+        if (cur == assembly->GetRootNode())
+        {
+          break;
+        }
+      }
+      std::reverse(chain.begin(), chain.end());
+      for (size_t i = 0; i < chain.size(); ++i)
+      {
+        if (i > 0)
+        {
+          out.AssemblyPath += " / ";
+        }
+        out.AssemblyPath += chain[i];
+      }
+    }
+  }
+  else
+  {
+    out.Title = "已选 " + std::to_string(selected.size()) + " 个零件";
+  }
+
+  double bmin[3] = { VTK_DOUBLE_MAX, VTK_DOUBLE_MAX, VTK_DOUBLE_MAX };
+  double bmax[3] = { VTK_DOUBLE_MIN, VTK_DOUBLE_MIN, VTK_DOUBLE_MIN };
+  for (const auto& entry : this->SelectedEntries)
+  {
+    vtkActor* actor = entry.Actor;
+    if (!actor)
+    {
+      continue;
+    }
+    ++out.ActorCount;
+    double ab[6];
+    actor->GetBounds(ab);
+    if (ab[0] <= ab[1] && ab[2] <= ab[3] && ab[4] <= ab[5])
+    {
+      out.BoundsValid = true;
+      for (int k = 0; k < 3; ++k)
+      {
+        bmin[k] = std::min(bmin[k], ab[2 * k]);
+        bmax[k] = std::max(bmax[k], ab[2 * k + 1]);
+      }
+    }
+    if (auto* mapper = vtkPolyDataMapper::SafeDownCast(actor->GetMapper()))
+    {
+      if (vtkPolyData* pd = mapper->GetInput())
+      {
+        out.TriangleCount += pd->GetNumberOfCells();
+        out.VertexCount += pd->GetNumberOfPoints();
+      }
+    }
+  }
+
+  if (out.BoundsValid)
+  {
+    for (int k = 0; k < 3; ++k)
+    {
+      out.BoundsMin[k] = bmin[k];
+      out.BoundsMax[k] = bmax[k];
+      out.Size[k] = bmax[k] - bmin[k];
+      out.Center[k] = 0.5 * (bmin[k] + bmax[k]);
+    }
+    out.Diagonal =
+      std::sqrt(out.Size[0] * out.Size[0] + out.Size[1] * out.Size[1] + out.Size[2] * out.Size[2]);
+  }
+
+  out.HasMaterial =
+    this->GetSelectedMaterial(out.Color, out.Opacity, out.Metallic, out.Roughness);
+  return true;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::GetAutoColorByPart() const
+{
+  return this->AutoColorEnabled;
+}
+
+//----------------------------------------------------------------------------
+namespace
+{
+void HslToRgb(double hDeg, double s, double l, double rgb[3])
+{
+  const double c = (1.0 - std::abs(2.0 * l - 1.0)) * s;
+  const double hp = std::fmod(hDeg, 360.0) / 60.0;
+  const double x = c * (1.0 - std::abs(std::fmod(hp, 2.0) - 1.0));
+  double r = 0, g = 0, b = 0;
+  if (hp < 1.0)
+  {
+    r = c;
+    g = x;
+  }
+  else if (hp < 2.0)
+  {
+    r = x;
+    g = c;
+  }
+  else if (hp < 3.0)
+  {
+    g = c;
+    b = x;
+  }
+  else if (hp < 4.0)
+  {
+    g = x;
+    b = c;
+  }
+  else if (hp < 5.0)
+  {
+    r = x;
+    b = c;
+  }
+  else
+  {
+    r = c;
+    b = x;
+  }
+  const double m = l - 0.5 * c;
+  rgb[0] = r + m;
+  rgb[1] = g + m;
+  rgb[2] = b + m;
+}
+}
+
+void vtkF3DRenderer::SetAutoColorByPart(bool enabled)
+{
+  if (this->AutoColorEnabled == enabled || !this->Importer)
+  {
+    return;
+  }
+  this->AutoColorEnabled = enabled;
+
+  auto isSelected = [this](vtkActor* actor)
+  {
+    for (auto& entry : this->SelectedEntries)
+    {
+      if (entry.Actor == actor)
+      {
+        return &entry;
+      }
+    }
+    return static_cast<SelectionEntry*>(nullptr);
+  };
+
+  if (!enabled)
+  {
+    for (auto& [actor, orig] : this->AutoColorBackups)
+    {
+      if (!actor)
+      {
+        continue;
+      }
+      if (auto* sel = isSelected(actor))
+      {
+        sel->Color[0] = orig[0];
+        sel->Color[1] = orig[1];
+        sel->Color[2] = orig[2];
+      }
+      else
+      {
+        actor->GetProperty()->SetColor(orig[0], orig[1], orig[2]);
+      }
+      for (const auto& coloring : this->Importer->GetColoringActorsAndMappers())
+      {
+        if (coloring.OriginalActor == actor && coloring.Actor)
+        {
+          coloring.Actor->GetProperty()->SetColor(orig[0], orig[1], orig[2]);
+        }
+      }
+    }
+    this->AutoColorBackups.clear();
+    return;
+  }
+
+  this->AutoColorBackups.clear();
+  int colorIdx = 0;
+  for (int i = 0; i < this->Importer->GetImporterInfoCount(); ++i)
+  {
+    const auto& info = this->Importer->GetImporterInfo(i);
+    vtkActorCollection* actors = info.Importer->GetImportedActors();
+    if (!actors)
+    {
+      continue;
+    }
+    actors->InitTraversal();
+    while (vtkActor* actor = actors->GetNextActor())
+    {
+      double orig[3];
+      if (auto* sel = isSelected(actor))
+      {
+        orig[0] = sel->Color[0];
+        orig[1] = sel->Color[1];
+        orig[2] = sel->Color[2];
+      }
+      else
+      {
+        actor->GetProperty()->GetColor(orig);
+      }
+      this->AutoColorBackups[actor] = { orig[0], orig[1], orig[2] };
+
+      // Golden-angle hue stepping for clear, distinct CAD part colors
+      const double hue = std::fmod(colorIdx * 137.507764, 360.0);
+      const double lightness = 0.56 + 0.08 * ((colorIdx % 3) - 1);
+      double rgb[3];
+      HslToRgb(hue, 0.52, lightness, rgb);
+      ++colorIdx;
+
+      if (auto* sel = isSelected(actor))
+      {
+        sel->Color[0] = rgb[0];
+        sel->Color[1] = rgb[1];
+        sel->Color[2] = rgb[2];
+      }
+      else
+      {
+        actor->GetProperty()->SetColor(rgb[0], rgb[1], rgb[2]);
+      }
+      for (const auto& coloring : this->Importer->GetColoringActorsAndMappers())
+      {
+        if (coloring.OriginalActor == actor && coloring.Actor)
+        {
+          coloring.Actor->GetProperty()->SetColor(rgb[0], rgb[1], rgb[2]);
+        }
+      }
+    }
+  }
+}
+
+//----------------------------------------------------------------------------
+vtkF3DRenderer::ExplodeState& vtkF3DRenderer::GetExplodeState()
+{
+  return this->Explode;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::EnsureExplodeBackups()
+{
+  if (!this->ExplodeBackups.empty() || !this->Importer)
+  {
+    return;
+  }
+
+  double rootMin[3] = { VTK_DOUBLE_MAX, VTK_DOUBLE_MAX, VTK_DOUBLE_MAX };
+  double rootMax[3] = { VTK_DOUBLE_MIN, VTK_DOUBLE_MIN, VTK_DOUBLE_MIN };
+  std::vector<std::pair<vtkActor*, std::array<double, 3>>> actorCenters;
+
+  for (int i = 0; i < this->Importer->GetImporterInfoCount(); ++i)
+  {
+    const auto& info = this->Importer->GetImporterInfo(i);
+    vtkActorCollection* actors = info.Importer->GetImportedActors();
+    if (!actors)
+    {
+      continue;
+    }
+    actors->InitTraversal();
+    while (vtkActor* actor = actors->GetNextActor())
+    {
+      double b[6];
+      actor->GetBounds(b);
+      if (b[0] > b[1] || b[2] > b[3] || b[4] > b[5])
+      {
+        continue;
+      }
+      for (int k = 0; k < 3; ++k)
+      {
+        rootMin[k] = std::min(rootMin[k], b[2 * k]);
+        rootMax[k] = std::max(rootMax[k], b[2 * k + 1]);
+      }
+      actorCenters.push_back(
+        { actor, { 0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3]), 0.5 * (b[4] + b[5]) } });
+    }
+  }
+
+  if (actorCenters.empty())
+  {
+    return;
+  }
+
+  const double rootCenter[3] = { 0.5 * (rootMin[0] + rootMax[0]), 0.5 * (rootMin[1] + rootMax[1]),
+    0.5 * (rootMin[2] + rootMax[2]) };
+
+  for (const auto& [actor, center] : actorCenters)
+  {
+    ExplodeActorBackup backup;
+    if (vtkMatrix4x4* userMat = actor->GetUserMatrix())
+    {
+      backup.HasUserMatrix = true;
+      backup.OrigTranslation[0] = userMat->GetElement(0, 3);
+      backup.OrigTranslation[1] = userMat->GetElement(1, 3);
+      backup.OrigTranslation[2] = userMat->GetElement(2, 3);
+    }
+    else
+    {
+      backup.HasUserMatrix = false;
+      actor->GetPosition(backup.OrigTranslation);
+    }
+    backup.OffsetDir[0] = center[0] - rootCenter[0];
+    backup.OffsetDir[1] = center[1] - rootCenter[1];
+    backup.OffsetDir[2] = center[2] - rootCenter[2];
+    this->ExplodeBackups[actor] = backup;
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetExplodeFactor(double factor, int mode)
+{
+  this->Explode.Factor = std::clamp(factor, 0.0, 3.0);
+  this->Explode.Mode = std::clamp(mode, 0, 3);
+  if (this->Explode.Factor > 0.0)
+  {
+    this->EnsureExplodeBackups();
+  }
+  if (this->ExplodeBackups.empty())
+  {
+    return;
+  }
+
+  auto applyToActor = [](vtkActor* actor, const ExplodeActorBackup& backup, const double delta[3])
+  {
+    if (backup.HasUserMatrix && actor->GetUserMatrix())
+    {
+      vtkMatrix4x4* m = actor->GetUserMatrix();
+      m->SetElement(0, 3, backup.OrigTranslation[0] + delta[0]);
+      m->SetElement(1, 3, backup.OrigTranslation[1] + delta[1]);
+      m->SetElement(2, 3, backup.OrigTranslation[2] + delta[2]);
+      m->Modified();
+    }
+    else
+    {
+      actor->SetPosition(backup.OrigTranslation[0] + delta[0], backup.OrigTranslation[1] + delta[1],
+        backup.OrigTranslation[2] + delta[2]);
+    }
+  };
+
+  for (const auto& [actor, backup] : this->ExplodeBackups)
+  {
+    if (!actor)
+    {
+      continue;
+    }
+    double delta[3] = { 0.0, 0.0, 0.0 };
+    if (this->Explode.Mode == 0)
+    {
+      delta[0] = this->Explode.Factor * backup.OffsetDir[0];
+      delta[1] = this->Explode.Factor * backup.OffsetDir[1];
+      delta[2] = this->Explode.Factor * backup.OffsetDir[2];
+    }
+    else
+    {
+      const int axis = this->Explode.Mode - 1;
+      delta[axis] = this->Explode.Factor * backup.OffsetDir[axis];
+    }
+    applyToActor(actor, backup, delta);
+    if (this->Importer)
+    {
+      for (const auto& coloring : this->Importer->GetColoringActorsAndMappers())
+      {
+        if (coloring.OriginalActor == actor && coloring.Actor)
+        {
+          if (coloring.Actor->GetUserMatrix())
+          {
+            coloring.Actor->GetUserMatrix()->DeepCopy(actor->GetUserMatrix());
+            coloring.Actor->GetUserMatrix()->Modified();
+          }
+          else
+          {
+            coloring.Actor->SetPosition(actor->GetPosition());
+          }
+        }
+      }
+    }
+  }
+
+  // Keep selection outlines aligned with exploded actors
+  for (size_t i = 0; i < this->SelectedEntries.size() && i < this->SelectionOutlines.size(); ++i)
+  {
+    if (this->SelectedEntries[i].Actor && this->SelectionOutlines[i])
+    {
+      this->SelectionOutlines[i]->SetUserMatrix(this->SelectedEntries[i].Actor->GetMatrix());
+    }
+  }
+  this->ResetCameraClippingRange();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ResetExplode()
+{
+  this->SetExplodeFactor(0.0, this->Explode.Mode);
 }
 
 

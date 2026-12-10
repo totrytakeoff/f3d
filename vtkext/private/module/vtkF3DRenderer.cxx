@@ -24,7 +24,10 @@
 #include <vtkCellArray.h>
 #include <vtkCellPicker.h>
 #include <vtkDataAssembly.h>
+#include <vtkFeatureEdges.h>
+#include <vtkLinearTransform.h>
 #include <vtkPoints.h>
+#include <vtkStaticCellLocator.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -2429,22 +2432,116 @@ bool vtkF3DRenderer::PickClipOrigin(int x, int y)
   {
     return false;
   }
-  vtkNew<vtkCellPicker> picker;
-  picker->SetTolerance(0.005);
-  picker->Pick(x, y, 0, this);
-  vtkActor* pickedActor = picker->GetActor();
-  if (!pickedActor || pickedActor == this->ClipPlaneActor || pickedActor == this->ClipBorderActor)
+  double pos[3];
+  if (!this->PickModelActor(x, y, pos))
   {
     return false;
   }
-  double pos[3];
-  picker->GetPickPosition(pos);
   this->Clip.Origin[0] = pos[0];
   this->Clip.Origin[1] = pos[1];
   this->Clip.Origin[2] = pos[2];
   this->Clip.OriginInitialized = true;
   this->ApplyClipping();
   return true;
+}
+
+//----------------------------------------------------------------------------
+vtkActor* vtkF3DRenderer::PickModelActor(int x, int y, double hitPosition[3])
+{
+  if (!this->Importer)
+  {
+    return nullptr;
+  }
+
+  vtkNew<vtkCellPicker> picker;
+  picker->PickFromListOn();
+
+  std::vector<vtkActor*> candidates;
+  auto addCandidate = [&](vtkActor* actor)
+  {
+    if (!actor || !actor->GetVisibility() || !actor->GetPickable() ||
+      actor->GetProperty()->GetOpacity() <= 0.0 || !this->HasViewProp(actor))
+    {
+      return;
+    }
+    if (std::find(candidates.begin(), candidates.end(), actor) != candidates.end())
+    {
+      return;
+    }
+    candidates.push_back(actor);
+    picker->AddPickList(actor);
+
+    if (auto* mapper = vtkPolyDataMapper::SafeDownCast(actor->GetMapper()))
+    {
+      if (vtkDataSet* data = mapper->GetInput())
+      {
+        if (data->GetNumberOfCells() > 64)
+        {
+          auto it = this->PickLocators.find(data);
+          if (it == this->PickLocators.end())
+          {
+            vtkNew<vtkStaticCellLocator> loc;
+            loc->SetDataSet(data);
+            loc->BuildLocator();
+            it = this->PickLocators.emplace(data, loc).first;
+          }
+          picker->AddLocator(it->second);
+        }
+      }
+    }
+  };
+
+  for (const auto& item : this->Importer->GetColoringActorsAndMappers())
+  {
+    addCandidate(item.Actor.GetPointer());
+    addCandidate(item.OriginalActor);
+  }
+  for (int i = 0; i < this->Importer->GetImporterInfoCount(); ++i)
+  {
+    if (vtkActorCollection* actors =
+          this->Importer->GetImporterInfo(i).Importer->GetImportedActors())
+    {
+      actors->InitTraversal();
+      while (vtkActor* actor = actors->GetNextActor())
+      {
+        addCandidate(actor);
+      }
+    }
+  }
+
+  if (candidates.empty())
+  {
+    return nullptr;
+  }
+
+  // Pass 1: exact ray-triangle intersection (zero bounding-box/fat-triangle slop)
+  picker->SetTolerance(1e-5);
+  bool hit = picker->Pick(x, y, 0, this) != 0 && picker->GetActor() != nullptr;
+  if (!hit)
+  {
+    // Pass 2: tiny ~2px fallback only when exact ray misses (helps click thin edges)
+    picker->SetTolerance(0.001);
+    hit = picker->Pick(x, y, 0, this) != 0 && picker->GetActor() != nullptr;
+  }
+  if (!hit)
+  {
+    return nullptr;
+  }
+
+  if (hitPosition)
+  {
+    picker->GetPickPosition(hitPosition);
+  }
+
+  vtkActor* pickedActor = picker->GetActor();
+  for (const auto& coloring : this->Importer->GetColoringActorsAndMappers())
+  {
+    if (coloring.Actor == pickedActor)
+    {
+      return coloring.OriginalActor;
+    }
+  }
+  return pickedActor;
 }
 
 //----------------------------------------------------------------------------
@@ -2820,27 +2917,37 @@ void vtkF3DRenderer::UpdateSelection(bool zoom)
         { color[0], color[1], color[2] } });
       actor->GetProperty()->SetColor(1.0, 0.55, 0.1);
 
-      // orange outline so the selection stays visible whatever the material is
-      if (actor->GetMapper() && actor->GetMapper()->GetInputConnection(0, 0))
+      // CAD feature-edge highlight matching actual part geometry (no coarse bounding-box cube)
+      if (auto* polyMapper = vtkPolyDataMapper::SafeDownCast(actor->GetMapper()))
       {
-        vtkNew<vtkOutlineFilter> outline;
-        outline->SetInputConnection(actor->GetMapper()->GetInputConnection(0, 0));
-        outline->Update();
+        if (vtkPolyData* pd = polyMapper->GetInput())
+        {
+          vtkNew<vtkFeatureEdges> edges;
+          edges->SetInputData(pd);
+          edges->BoundaryEdgesOn();
+          edges->FeatureEdgesOn();
+          edges->NonManifoldEdgesOn();
+          edges->ManifoldEdgesOff();
+          edges->ColoringOff();
+          edges->SetFeatureAngle(30.0);
+          edges->Update();
 
-        vtkNew<vtkPolyDataMapper> outlineMapper;
-        outlineMapper->SetInputConnection(outline->GetOutputPort());
+          vtkNew<vtkPolyDataMapper> edgeMapper;
+          edgeMapper->SetInputConnection(edges->GetOutputPort());
+          edgeMapper->SetResolveCoincidentTopologyToPolygonOffset();
 
-        vtkNew<vtkActor> outlineActor;
-        outlineActor->SetMapper(outlineMapper);
-        outlineActor->SetPickable(false);
-        outlineActor->SetUseBounds(false);
-        outlineActor->GetProperty()->SetColor(1.0, 0.55, 0.1);
-        outlineActor->GetProperty()->SetLineWidth(3.0);
-        outlineActor->GetProperty()->LightingOff();
-        outlineActor->SetUserMatrix(actor->GetMatrix());
+          vtkNew<vtkActor> outlineActor;
+          outlineActor->SetMapper(edgeMapper);
+          outlineActor->SetPickable(false);
+          outlineActor->SetUseBounds(false);
+          outlineActor->GetProperty()->SetColor(1.0, 0.55, 0.1);
+          outlineActor->GetProperty()->SetLineWidth(2.0);
+          outlineActor->GetProperty()->LightingOff();
+          outlineActor->SetUserMatrix(actor->GetMatrix());
 
-        this->AddActor(outlineActor);
-        this->SelectionOutlines.push_back(outlineActor);
+          this->AddActor(outlineActor);
+          this->SelectionOutlines.push_back(outlineActor);
+        }
       }
     }
   }
@@ -3329,22 +3436,22 @@ void vtkF3DRenderer::EnsureExplodeBackups()
   for (const auto& [actor, center] : actorCenters)
   {
     ExplodeActorBackup backup;
-    if (vtkMatrix4x4* userMat = actor->GetUserMatrix())
+    backup.OrigWorldMatrix = vtkSmartPointer<vtkMatrix4x4>::New();
+    backup.OrigWorldMatrix->DeepCopy(actor->GetMatrix());
+    backup.OrigUserTransform = actor->GetUserTransform();
+    if (vtkMatrix4x4* um = actor->GetUserMatrix())
     {
-      backup.HasUserMatrix = true;
-      backup.OrigTranslation[0] = userMat->GetElement(0, 3);
-      backup.OrigTranslation[1] = userMat->GetElement(1, 3);
-      backup.OrigTranslation[2] = userMat->GetElement(2, 3);
+      backup.OrigUserMatrix = vtkSmartPointer<vtkMatrix4x4>::New();
+      backup.OrigUserMatrix->DeepCopy(um);
     }
-    else
-    {
-      backup.HasUserMatrix = false;
-      actor->GetPosition(backup.OrigTranslation);
-    }
+    actor->GetPosition(backup.OrigPosition);
+    actor->GetOrientation(backup.OrigOrientation);
+    actor->GetScale(backup.OrigScale);
+    actor->GetOrigin(backup.OrigOrigin);
     backup.OffsetDir[0] = center[0] - rootCenter[0];
     backup.OffsetDir[1] = center[1] - rootCenter[1];
     backup.OffsetDir[2] = center[2] - rootCenter[2];
-    this->ExplodeBackups[actor] = backup;
+    this->ExplodeBackups[actor] = std::move(backup);
   }
 }
 
@@ -3362,57 +3469,70 @@ void vtkF3DRenderer::SetExplodeFactor(double factor, int mode)
     return;
   }
 
-  auto applyToActor = [](vtkActor* actor, const ExplodeActorBackup& backup, const double delta[3])
-  {
-    if (backup.HasUserMatrix && actor->GetUserMatrix())
-    {
-      vtkMatrix4x4* m = actor->GetUserMatrix();
-      m->SetElement(0, 3, backup.OrigTranslation[0] + delta[0]);
-      m->SetElement(1, 3, backup.OrigTranslation[1] + delta[1]);
-      m->SetElement(2, 3, backup.OrigTranslation[2] + delta[2]);
-      m->Modified();
-    }
-    else
-    {
-      actor->SetPosition(backup.OrigTranslation[0] + delta[0], backup.OrigTranslation[1] + delta[1],
-        backup.OrigTranslation[2] + delta[2]);
-    }
-  };
-
   for (const auto& [actor, backup] : this->ExplodeBackups)
   {
     if (!actor)
     {
       continue;
     }
-    double delta[3] = { 0.0, 0.0, 0.0 };
-    if (this->Explode.Mode == 0)
+    if (this->Explode.Factor <= 1e-6)
     {
-      delta[0] = this->Explode.Factor * backup.OffsetDir[0];
-      delta[1] = this->Explode.Factor * backup.OffsetDir[1];
-      delta[2] = this->Explode.Factor * backup.OffsetDir[2];
+      actor->SetUserMatrix(nullptr);
+      actor->SetUserTransform(backup.OrigUserTransform);
+      if (!backup.OrigUserTransform && backup.OrigUserMatrix)
+      {
+        vtkNew<vtkMatrix4x4> restored;
+        restored->DeepCopy(backup.OrigUserMatrix);
+        actor->SetUserMatrix(restored);
+      }
+      actor->SetPosition(backup.OrigPosition[0], backup.OrigPosition[1], backup.OrigPosition[2]);
+      actor->SetOrientation(
+        backup.OrigOrientation[0], backup.OrigOrientation[1], backup.OrigOrientation[2]);
+      actor->SetScale(backup.OrigScale[0], backup.OrigScale[1], backup.OrigScale[2]);
+      actor->SetOrigin(backup.OrigOrigin[0], backup.OrigOrigin[1], backup.OrigOrigin[2]);
     }
     else
     {
-      const int axis = this->Explode.Mode - 1;
-      delta[axis] = this->Explode.Factor * backup.OffsetDir[axis];
+      double delta[3] = { 0.0, 0.0, 0.0 };
+      if (this->Explode.Mode == 0)
+      {
+        delta[0] = this->Explode.Factor * backup.OffsetDir[0];
+        delta[1] = this->Explode.Factor * backup.OffsetDir[1];
+        delta[2] = this->Explode.Factor * backup.OffsetDir[2];
+      }
+      else
+      {
+        const int axis = this->Explode.Mode - 1;
+        delta[axis] = this->Explode.Factor * backup.OffsetDir[axis];
+      }
+      vtkNew<vtkMatrix4x4> explodedMat;
+      explodedMat->DeepCopy(backup.OrigWorldMatrix);
+      explodedMat->SetElement(0, 3, backup.OrigWorldMatrix->GetElement(0, 3) + delta[0]);
+      explodedMat->SetElement(1, 3, backup.OrigWorldMatrix->GetElement(1, 3) + delta[1]);
+      explodedMat->SetElement(2, 3, backup.OrigWorldMatrix->GetElement(2, 3) + delta[2]);
+
+      actor->SetUserTransform(nullptr);
+      actor->SetPosition(0.0, 0.0, 0.0);
+      actor->SetOrientation(0.0, 0.0, 0.0);
+      actor->SetScale(1.0, 1.0, 1.0);
+      actor->SetOrigin(0.0, 0.0, 0.0);
+      actor->SetUserMatrix(explodedMat);
     }
-    applyToActor(actor, backup, delta);
+
     if (this->Importer)
     {
       for (const auto& coloring : this->Importer->GetColoringActorsAndMappers())
       {
         if (coloring.OriginalActor == actor && coloring.Actor)
         {
-          if (coloring.Actor->GetUserMatrix())
-          {
-            coloring.Actor->GetUserMatrix()->DeepCopy(actor->GetUserMatrix());
-            coloring.Actor->GetUserMatrix()->Modified();
-          }
-          else
-          {
-            coloring.Actor->SetPosition(actor->GetPosition());
-          }
+          vtkNew<vtkMatrix4x4> cm;
+          cm->DeepCopy(actor->GetMatrix());
+          coloring.Actor->SetUserTransform(nullptr);
+          coloring.Actor->SetPosition(0.0, 0.0, 0.0);
+          coloring.Actor->SetOrientation(0.0, 0.0, 0.0);
+          coloring.Actor->SetScale(1.0, 1.0, 1.0);
+          coloring.Actor->SetOrigin(0.0, 0.0, 0.0);
+          coloring.Actor->SetUserMatrix(cm);
         }
       }
     }

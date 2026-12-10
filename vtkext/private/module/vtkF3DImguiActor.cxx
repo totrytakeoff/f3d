@@ -1752,11 +1752,11 @@ void vtkF3DImguiActor::RenderExplode(vtkOpenGLRenderWindow* renWin)
   }
 
   const auto* viewport = ImGui::GetMainViewport();
-  constexpr float margin = F3DStyle::GetDefaultMargin();
   ImGui::SetNextWindowPos(
     ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + 46.0f),
     ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.0f));
-  ImGui::SetNextWindowSize(ImVec2(320, 0), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(320.0f, 0.0f), ImVec2(520.0f, 300.0f));
+  ImGui::SetNextWindowSize(ImVec2(340.0f, 0.0f), ImGuiCond_FirstUseEver);
 
   bool open = true;
   bool changed = false;
@@ -1764,7 +1764,7 @@ void vtkF3DImguiActor::RenderExplode(vtkOpenGLRenderWindow* renWin)
         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
   {
     int mode = state.Mode;
-    ImGui::SetNextItemWidth(-80.0f);
+    ImGui::SetNextItemWidth(220.0f);
     if (ImGui::Combo("爆炸方式", &mode, "径向爆炸\0仅 X 轴\0仅 Y 轴\0仅 Z 轴\0"))
     {
       ren->SetExplodeFactor(state.Factor, mode);
@@ -1772,7 +1772,7 @@ void vtkF3DImguiActor::RenderExplode(vtkOpenGLRenderWindow* renWin)
     }
 
     float factor = static_cast<float>(state.Factor);
-    ImGui::SetNextItemWidth(-80.0f);
+    ImGui::SetNextItemWidth(220.0f);
     if (ImGui::SliderFloat("爆炸系数", &factor, 0.0f, 2.0f, "%.2f"))
     {
       ren->SetExplodeFactor(factor, state.Mode);

@@ -78,15 +78,10 @@ void vtkF3DInteractorStyle::PickAndSelect(int x, int y, bool toggleMulti)
     }
   }
 
-  // vtkCellPicker intersects the geometry with the view ray. Hardware picking
-  // (vtkPropPicker) comes back empty with F3D's custom render passes, and the
-  // exact hit point is what measurement needs anyway.
-  vtkNew<vtkCellPicker> picker;
-  picker->SetTolerance(0.005);
-  picker->Pick(x, y, 0, this->CurrentRenderer);
-  vtkActor* pickedActor = picker->GetActor();
+  // Exact ray-triangle pick against visible model actors using cached cell locators.
+  vtkActor* modelActor = renderer->PickModelActor(x, y);
 
-  if (!pickedActor)
+  if (!modelActor)
   {
     if (!toggleMulti)
     {
@@ -95,19 +90,6 @@ void vtkF3DInteractorStyle::PickAndSelect(int x, int y, bool toggleMulti)
       this->Interactor->Render();
     }
     return;
-  }
-
-  // Rendering uses the importer's coloring actors, which are clones of the
-  // actors kept in the actor collections. Map the picked clone back to the
-  // original actor so the flat_actor_id lookup works.
-  vtkActor* modelActor = pickedActor;
-  for (const auto& coloring : importer->GetColoringActorsAndMappers())
-  {
-    if (coloring.Actor == pickedActor)
-    {
-      modelActor = coloring.OriginalActor;
-      break;
-    }
   }
 
   for (int i = 0; i < importer->GetImporterInfoCount(); ++i)
@@ -180,23 +162,10 @@ void vtkF3DInteractorStyle::PickForContextMenu(int x, int y)
     return;
   }
 
-  vtkNew<vtkCellPicker> picker;
-  picker->SetTolerance(0.005);
-  picker->Pick(x, y, 0, this->CurrentRenderer);
-  vtkActor* pickedActor = picker->GetActor();
+  vtkActor* modelActor = renderer->PickModelActor(x, y);
 
-  if (pickedActor)
+  if (modelActor)
   {
-    vtkActor* modelActor = pickedActor;
-    for (const auto& coloring : importer->GetColoringActorsAndMappers())
-    {
-      if (coloring.Actor == pickedActor)
-      {
-        modelActor = coloring.OriginalActor;
-        break;
-      }
-    }
-
     for (int i = 0; i < importer->GetImporterInfoCount(); ++i)
     {
       const vtkF3DMetaImporter::ImporterInfo& info = importer->GetImporterInfo(i);

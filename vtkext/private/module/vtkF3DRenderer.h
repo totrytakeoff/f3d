@@ -39,8 +39,12 @@ class vtkCameraOrientationRepresentation;
 class vtkCameraOrientationWidget;
 class vtkColorTransferFunction;
 class vtkCornerAnnotation;
+class vtkDataSet;
 class vtkDiscretizableColorTransferFunction;
 class vtkF3DOpenGLGridMapper;
+class vtkLinearTransform;
+class vtkMatrix4x4;
+class vtkStaticCellLocator;
 class vtkGridAxesActor3D;
 class vtkImageReader2;
 class vtkPNGReader;
@@ -181,6 +185,12 @@ public:
   void ResetClipPlane();
   bool PickClipOrigin(int x, int y);
   void UpdateClipping();
+
+  /**
+   * Exact ray-triangle pick against visible model actors using cached cell locators.
+   * Returns the original model actor (mapping coloring clones back) or nullptr.
+   */
+  vtkActor* PickModelActor(int x, int y, double hitPosition[3] = nullptr);
 
   /**
    * Update the visual highlight and optionally move the camera to the current selection.
@@ -1006,6 +1016,7 @@ private:
   std::vector<SelectionEntry> SelectedEntries;
   std::vector<vtkSmartPointer<vtkActor>> SelectionOutlines;
   std::map<vtkActor*, ActorMaterialBackup> OriginalActorMaterials;
+  std::map<vtkDataSet*, vtkSmartPointer<vtkStaticCellLocator>> PickLocators;
   bool ContextMenuRequested = false;
   bool PropertiesPanelVisible = false;
 
@@ -1015,8 +1026,13 @@ private:
   ExplodeState Explode;
   struct ExplodeActorBackup
   {
-    bool HasUserMatrix = false;
-    double OrigTranslation[3] = { 0.0, 0.0, 0.0 };
+    vtkSmartPointer<vtkMatrix4x4> OrigWorldMatrix;
+    vtkSmartPointer<vtkLinearTransform> OrigUserTransform;
+    vtkSmartPointer<vtkMatrix4x4> OrigUserMatrix;
+    double OrigPosition[3] = { 0.0, 0.0, 0.0 };
+    double OrigOrientation[3] = { 0.0, 0.0, 0.0 };
+    double OrigScale[3] = { 1.0, 1.0, 1.0 };
+    double OrigOrigin[3] = { 0.0, 0.0, 0.0 };
     double OffsetDir[3] = { 0.0, 0.0, 0.0 };
   };
   std::map<vtkActor*, ExplodeActorBackup> ExplodeBackups;

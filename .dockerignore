@@ -1,0 +1,9 @@
+.git
+.deps
+build
+dist
+validation
+vendor
+handoff
+payload/opt
+payload/.opt.previous

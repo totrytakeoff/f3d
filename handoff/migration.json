@@ -1,0 +1,14 @@
+{
+  "migrated_at": "2026-12-10",
+  "claude_session": "8188ed01-d6b0-4816-a91d-33f1c09244df",
+  "legacy_distribution": "/home/myself/f3d-clip",
+  "legacy_source": "/home/myself/.cache/f3d-clip-build/f3d-src",
+  "target": "/home/myself/workspace/f3d",
+  "upstream_base": "2770a5b90e89ea6939501810c8410386cc3f4fff",
+  "source_patch_sha256": "fbe05b545a5afe1e02b34d8e83c422646d734adf7396c1cfa715b5a1d48b8884",
+  "source_migration_commit": "98e23b5a05ffa6791b38ff8825707df57eeeb2c1",
+  "legacy_packages": {
+    "f3d-clip_4.0.1-1_amd64.deb": "490b97e55570fa197f05756d80ba84d2c6505d50ae25dd95e342382e5b1237fa",
+    "f3d-clip-4.0.1-1-x86_64.pkg.tar.zst": "e6058ec8e2fd6de63d3678b1365da550275b520fffdb21f1d30d2f88e1564ee0"
+  }
+}

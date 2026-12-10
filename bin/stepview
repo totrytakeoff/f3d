@@ -1,0 +1,15 @@
+#!/bin/sh
+# 免安装：GBK→UTF-8 转码 + 中文字体 + 树面板
+set -e
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ "$#" -lt 1 ]; then echo "usage: stepview <file.step> [f3d options]" >&2; exit 2; fi
+file=$1; shift
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/stepview"; mkdir -p "$cache"
+key=$(sha1sum "$file" | cut -d' ' -f1); out="$cache/$key.step"
+if [ ! -s "$out" ] || [ "$file" -nt "$out" ]; then
+  python3 -I "$ROOT/payload/usr/share/f3d-clip/transcode_step.py" "$file" "$out"
+fi
+font=""
+for f in /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc; do [ -f "$f" ] && font=$f && break; done
+if [ -n "$font" ]; then exec "$ROOT/bin/f3d-clip" "$out" --scene-hierarchy --font-file="$font" "$@"
+else exec "$ROOT/bin/f3d-clip" "$out" --scene-hierarchy "$@"; fi

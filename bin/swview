@@ -1,0 +1,159 @@
+#!/bin/sh
+# swview — one-click open SolidWorks .SLDPRT / .SLDASM
+# Converts with FreeCAD + the FreeCADOpenSW add-on (headless), then opens the
+# result in f3d-clip. Assemblies and mesh-only parts are exported to glTF
+# so their displayed geometry and per-part tree remain available.
+set -e
+if [ "$#" -lt 1 ]; then
+  echo "usage: swview <file.sldprt|file.sldasm> [extra f3d options]" >&2
+  exit 2
+fi
+file=$1; shift
+file=$(python3 -I -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$file")
+[ -f "$file" ] || { echo "swview: no such file: $file" >&2; exit 1; }
+ext=$(printf '%s' "${file##*.}" | tr 'A-Z' 'a-z')
+case "$ext" in
+  sldprt|sldasm) ;;
+  slddrw) echo "swview: SolidWorks drawings (.slddrw) are not supported" >&2; exit 2 ;;
+  *) echo "swview: expected .sldprt or .sldasm" >&2; exit 2 ;;
+esac
+
+self=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+helper=""
+for h in "$self/../payload/usr/share/f3d-clip/sw_to_gltf.py" \
+         "$self/../share/f3d-clip/sw_to_gltf.py"; do
+  if [ -f "$h" ]; then helper=$h; break; fi
+done
+
+addon=${FREECAD_OPENSW_ADDON:-}
+if [ -z "$addon" ]; then
+  for d in "$HOME/.local/share/FreeCAD/v1-1/Mod/FreeCADOpenSW" \
+           "$HOME/.local/share/FreeCAD/Mod/FreeCADOpenSW" \
+           /usr/lib/freecad/Mod/FreeCADOpenSW; do
+    if [ -d "$d/freecad_opensw" ]; then addon=$d; break; fi
+  done
+fi
+[ -n "$addon" ] || { echo "swview: FreeCADOpenSW addon not found (set FREECAD_OPENSW_ADDON)" >&2; exit 1; }
+command -v freecad >/dev/null 2>&1 || { echo "swview: 'freecad' not found, install FreeCAD" >&2; exit 1; }
+
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/swview"
+mkdir -p "$cache"
+key=$(python3 -I - "$file" "$addon" "$helper" <<'PYKEY'
+import hashlib
+from pathlib import Path
+import sys
+
+source, addon = map(Path, sys.argv[1:3])
+key = hashlib.sha256()
+key.update(str(source).encode())
+key.update(source.read_bytes())
+if source.suffix.casefold() == ".sldasm":
+    for part in sorted(source.parent.rglob("*")):
+        if part.is_file() and part.suffix.casefold() in (".sldprt", ".sldasm"):
+            stat = part.stat()
+            record = (str(part.relative_to(source.parent)), stat.st_size, stat.st_mtime_ns)
+            key.update(repr(record).encode())
+for code in sorted((addon / "freecad_opensw").rglob("*.py")):
+    key.update(str(code.relative_to(addon)).encode())
+    key.update(code.read_bytes())
+key.update((addon / "freecad_opensw" / "ImportJob.FCMacro").read_bytes())
+if sys.argv[3]:
+    key.update(Path(sys.argv[3]).read_bytes())
+print(key.hexdigest())
+PYKEY
+)
+job="$cache/$key.job"
+out="$cache/$key.FCStd"
+res="$cache/$key.result.json"
+
+exec 9>"$cache/$key.lock"
+flock -x 9
+
+if [ ! -s "$out" ] || [ "$file" -nt "$out" ]; then
+  rm -rf "$job"; mkdir -p "$job"
+  python3 -I -c 'import json,sys; open(sys.argv[1],"w",encoding="utf-8").write(json.dumps({"source": sys.argv[2]}))' "$job/request.json" "$file"
+  echo "swview: converting $(basename "$file") …" >&2
+  QT_QPA_PLATFORM=offscreen PYTHONDONTWRITEBYTECODE=1 \
+  FREECAD_OPENSW_JOB="$job" FREECAD_OPENSW_ADDON="$addon" \
+  XDG_CONFIG_HOME="$job/config" XDG_CACHE_HOME="$job/cache" XDG_DATA_HOME="$job/data" \
+    freecad "$addon/freecad_opensw/ImportJob.FCMacro" >"$job/child.log" 2>&1 || true
+  if [ -s "$job/converted.FCStd" ]; then
+    mv "$job/converted.FCStd" "$out"
+    [ -s "$job/result.json" ] && cp "$job/result.json" "$res"
+    echo "swview: cached $out" >&2
+  else
+    echo "swview: conversion failed, log: $job/child.log" >&2
+    tail -n 5 "$job/child.log" >&2 || true
+    exit 1
+  fi
+fi
+
+if [ -f "$res" ]; then
+  python3 -I - "$res" <<'PYSTATUS'
+import json
+import sys
+
+result = json.load(open(sys.argv[1], encoding="utf-8"))
+if result.get("error"):
+    raise SystemExit("swview: " + result["error"])
+prefix = "swview: warning: " if result.get("warning") else "swview: "
+print(prefix + result.get("summary", "Converted"), file=sys.stderr)
+PYSTATUS
+fi
+
+# The FCStd reader handles shape-based single parts. Assemblies and pure meshes
+# need the scene exporter to retain their placements and displayed geometry.
+mode=$(python3 -I - "$ext" "$out" <<'PYMODE'
+import sys
+from xml.etree import ElementTree
+from zipfile import ZipFile
+
+if sys.argv[1] == "sldasm":
+    print("gltf")
+else:
+    with ZipFile(sys.argv[2]) as archive:
+        objects = ElementTree.fromstring(archive.read("Document.xml")).find("Objects")
+    types = {obj.get("type") for obj in objects}
+    print("gltf" if "Mesh::Feature" in types and "PartDesign::Body" not in types else "solid")
+PYMODE
+)
+
+target=$out
+if [ "$mode" = gltf ]; then
+  [ -n "$helper" ] || { echo "swview: sw_to_gltf.py not found, cannot show mesh-only assembly" >&2; exit 1; }
+  model="$cache/$key.model"
+  gltf="$model/sw.gltf"
+  if [ ! -s "$gltf" ] || [ ! -s "$model/sw.bin" ] || [ "$out" -nt "$gltf" ]; then
+    rm -rf "$model" "$cache/$key.xdg"; mkdir -p "$model" "$cache/$key.xdg"
+    echo "swview: exporting the assembly scene to glTF …" >&2
+    SWVIEW_GLTF_SRC="$out" SWVIEW_GLTF_DST="$gltf" SWVIEW_GLTF_HELPER="$helper" \
+    QT_QPA_PLATFORM=offscreen PYTHONDONTWRITEBYTECODE=1 \
+    XDG_CONFIG_HOME="$cache/$key.xdg/config" XDG_CACHE_HOME="$cache/$key.xdg/cache" \
+    XDG_DATA_HOME="$cache/$key.xdg/data" \
+      freecadcmd -c 'import os, runpy; runpy.run_path(os.environ["SWVIEW_GLTF_HELPER"], run_name="__main__")' || {
+        echo "swview: glTF export failed" >&2; exit 1; }
+    rm -rf "$cache/$key.xdg"
+  fi
+  target=$gltf
+fi
+
+flock -u 9
+exec 9>&-
+
+font=""
+for f in /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc \
+         /usr/share/fonts/noto-cjk/NotoSerifCJK-Regular.ttc; do
+  [ -f "$f" ] && font=$f && break
+done
+if [ -x "$self/f3d-clip" ]; then
+  runner="$self/f3d-clip"
+elif command -v f3d-clip >/dev/null 2>&1; then
+  runner=f3d-clip
+else
+  echo "swview: f3d-clip not found" >&2; exit 1
+fi
+if [ -n "$font" ]; then
+  exec "$runner" "$target" --scene-hierarchy --font-file="$font" "$@"
+else
+  exec "$runner" "$target" --scene-hierarchy "$@"
+fi

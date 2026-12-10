@@ -1,0 +1,137 @@
+{
+  "started_at": "2026-12-10T18:06:05.850441+08:00",
+  "source_base_commit": "2770a5b90e89ea6939501810c8410386cc3f4fff",
+  "active_source": "/home/myself/.cache/f3d-clip-build/f3d-src",
+  "source_status": [
+    " M application/F3DOptionsTools.h",
+    " M library/options.json",
+    " M library/src/interactor_impl.cxx",
+    " M library/src/window_impl.cxx",
+    " M resources/cli-options.json",
+    " M vtkext/private/module/vtkF3DImguiActor.cxx",
+    " M vtkext/private/module/vtkF3DImguiActor.h",
+    " M vtkext/private/module/vtkF3DInteractorStyle.cxx",
+    " M vtkext/private/module/vtkF3DInteractorStyle.h",
+    " M vtkext/private/module/vtkF3DMetaImporter.cxx",
+    " M vtkext/private/module/vtkF3DMetaImporter.h",
+    " M vtkext/private/module/vtkF3DRenderer.cxx",
+    " M vtkext/private/module/vtkF3DRenderer.h",
+    " M vtkext/private/module/vtkF3DUIActor.cxx",
+    " M vtkext/private/module/vtkF3DUIActor.h"
+  ],
+  "files": {
+    "README.md": {
+      "sha256": "70a0ab06c31ac8af63df1c6205a9ac8c4f3c40209fb7cac30e602990a43b716d",
+      "bytes": 1505
+    },
+    "PKGBUILD": {
+      "sha256": "f0b30930453fb25993237a4427d14e1724d0fed0d82219d63c6b6e4ffdcbd3ed",
+      "bytes": 644
+    },
+    "bin/f3d-clip": {
+      "sha256": "7bd6c40f12a4be62681a64ec20457d08163b896bc2ce3def5e9dd9cb13a03dc3",
+      "bytes": 257
+    },
+    "bin/stepview": {
+      "sha256": "1b6bea6e8adb9465327ca0879fbc88cee337c1afb79c5c9471f92978b2c31280",
+      "bytes": 774
+    },
+    "bin/swview": {
+      "sha256": "9858c1a927b67c53150e21f652622c60778285381e23cf5a92ec4af0b41ae512",
+      "bytes": 4812
+    },
+    "docs/HANDOVER.md": {
+      "sha256": "2de2bec4e705794b5acc9a6dad0fa8f831a143af084e9962caa7d26ae5984ed4",
+      "bytes": 16844
+    },
+    "docs/USAGE.md": {
+      "sha256": "54febed558378770a7f1d9f22e86fbd14465ee03ec4bba68d3af6935a5162ace",
+      "bytes": 6996
+    },
+    "patches/0001-f3d-4.0.1-clip-selection-hierarchy.patch": {
+      "sha256": "9868967cf22577a66c505d82246ea7e2b3ea5b7c1ab28d989eeb546311c17003",
+      "bytes": 31653
+    },
+    "patches/0002-f3d-4.0.1-measurement.patch": {
+      "sha256": "d590a15c804535c9a621aed0858ddd2b65c4b8df59a782d32ebe8922ea43ed2f",
+      "bytes": 17483
+    },
+    "scripts/build.sh": {
+      "sha256": "6cf2f48a4a5926e2fb3e93776708f2467e1611ec1ab74fbb6e305fe78e450c02",
+      "bytes": 2299
+    },
+    "payload/usr/bin/f3d-clip": {
+      "sha256": "70426dcac98cf9673f246bc861de8cc8c9b4e5afe869a64c820a16d783f9eb25",
+      "bytes": 185
+    },
+    "payload/usr/bin/stepview": {
+      "sha256": "251e0a66ce493b3f7b2e8bd3be7a4ab526676e53f3011b58737e914b3b621bca",
+      "bytes": 859
+    },
+    "payload/usr/bin/swview": {
+      "sha256": "9858c1a927b67c53150e21f652622c60778285381e23cf5a92ec4af0b41ae512",
+      "bytes": 4812
+    },
+    "payload/usr/share/f3d-clip/sw_to_gltf.py": {
+      "sha256": "9e77f21082abadc1cc3215ecc0c0d0c3957b42b099b96500e69366afc95f2ae6",
+      "bytes": 6794
+    },
+    "payload/usr/share/f3d-clip/transcode_step.py": {
+      "sha256": "2dba284b09f67d3c6c22b8acda85fb716c2d2b154089c250049f06c2736591c4",
+      "bytes": 1164
+    },
+    "deb/ctx/Dockerfile": {
+      "sha256": "5a2aa4aa38157c192c4247fbf16791ceadb6e67a2ac2b315310ce4d0c4430296",
+      "bytes": 1216
+    },
+    "deb/ctx/pack.sh": {
+      "sha256": "445917995cdbb97275597396d74f02403ed9284d43bccacd2ff0cb4ab4968e81",
+      "bytes": 1420
+    },
+    "deb/ctx/0001-f3d-4.0.1-clip-selection-hierarchy.patch": {
+      "sha256": "9868967cf22577a66c505d82246ea7e2b3ea5b7c1ab28d989eeb546311c17003",
+      "bytes": 31653
+    },
+    "deb/ctx/0002-f3d-4.0.1-measurement.patch": {
+      "sha256": "d590a15c804535c9a621aed0858ddd2b65c4b8df59a782d32ebe8922ea43ed2f",
+      "bytes": 17483
+    },
+    "payload_f3d": {
+      "path": "/home/myself/f3d-clip/payload/opt/f3d-clip/bin/f3d",
+      "sha256": "c111f456dcbad719294257d84dc5b6dd84a7b8945140f1f21a07effda7b56d4e",
+      "bytes": 1290216
+    },
+    "payload_libf3d": {
+      "path": "/home/myself/f3d-clip/payload/opt/f3d-clip/lib/libf3d.so.4",
+      "sha256": "2ed7a63168c7c981b299c2906bb57dec80b0b86908a536578fa2bc25615de54e",
+      "bytes": 9780008
+    },
+    "staged_f3d": {
+      "path": "/home/myself/.cache/f3d-clip-build/stage/opt/f3d-clip/bin/f3d",
+      "sha256": "c111f456dcbad719294257d84dc5b6dd84a7b8945140f1f21a07effda7b56d4e",
+      "bytes": 1290216
+    },
+    "staged_libf3d": {
+      "path": "/home/myself/.cache/f3d-clip-build/stage/opt/f3d-clip/lib/libf3d.so.4",
+      "sha256": "3b677985af16d66196bd0aedf6dd94e4f70bf9d91f218a3864fca5cd20d2de4c",
+      "bytes": 9780448
+    }
+  },
+  "packages": {
+    "f3d-clip-4.0.1-1-x86_64.pkg.tar.zst": {
+      "sha256": "0bfe5b20a12d15ba5cca430798374d88506efb036a882e4b3fcd9af526353300",
+      "bytes": 5454467
+    },
+    "f3d-clip_4.0.1-1_amd64.deb": {
+      "sha256": "6fb12816f2eb67c6206f5b2c12f484e716f89daed578dc1a77fcaa315619ad5d",
+      "bytes": 4232444
+    }
+  },
+  "snapshot_patch_sha256": "fbe05b545a5afe1e02b34d8e83c422646d734adf7396c1cfa715b5a1d48b8884",
+  "finished_at": "2026-12-10T18:06:05.911123+08:00",
+  "patch_apply_check": {
+    "base_commit": "2770a5b90e89ea6939501810c8410386cc3f4fff",
+    "clean_base_directory": "/home/myself/f3d-clip/deb/ctx/f3d-src",
+    "exit_code": 0
+  }
+}

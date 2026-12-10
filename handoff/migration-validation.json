@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-10",
+  "branch": "development",
+  "package_version": "4.0.1-2",
+  "source_import_commit": "98e23b5a05ffa6791b38ff8825707df57eeeb2c1",
+  "validation_directory": "/home/myself/workspace/f3d/validation/migration",
+  "checks": {
+    "native_build": {
+      "status": "passed",
+      "artifact": "validation/migration/build.log",
+      "sha256": "868bd681d1634642e3d30ae67986ca4c515a4d5c63c5d97467ed083642470aad"
+    },
+    "measurement_40_units": {
+      "status": "passed",
+      "artifact": "validation/migration/measurement.png",
+      "sha256": "b762960f2a6bc1b70a28d6cdf8473fbf67721fc7ca3317cb128fb3c1cd8ef0b6"
+    },
+    "step_frame_render": {
+      "status": "passed",
+      "artifact": "validation/migration/frame-step.png",
+      "sha256": "c25530bde3791cd9ed6a96d1f1933bd381adaad75d9d26defa4837f9e0a51c21"
+    },
+    "sw_solid_part": {
+      "status": "passed",
+      "artifact": "validation/migration/sw-part.png",
+      "sha256": "65c27370030489c334818ced7d42414923d39895886a0efe3738fda7e433a417"
+    },
+    "sw_mesh_assembly": {
+      "status": "passed",
+      "artifact": "validation/migration/sw-assembly.png",
+      "sha256": "96b016212367609ce71a5ad7b2475ea4c99b0ba5736f432fcb5cfbb33ceed086"
+    },
+    "sw_mesh_part": {
+      "status": "passed",
+      "artifact": "validation/migration/sw-mesh-part.png",
+      "sha256": "95f46b5ab1f47e8857bd5bf210b61db741ed8d5cc5da989153552415620bebb9"
+    },
+    "selection_tree_replay": {
+      "status": "passed",
+      "artifact": "validation/migration/selection.png",
+      "sha256": "136a94b8ab9aae9fae8c121a2cbee199ebce49802469e8c55c5cd4f5ec974974"
+    },
+    "cache_concurrency_and_invalidation": {
+      "status": "passed",
+      "artifact": "validation/migration/cache-verified.txt",
+      "sha256": "55c7c24112fb98bc0fbcd89462e05f8a9c5992885c5b89d3489ee91b8256dc5f"
+    },
+    "arch_package": {
+      "status": "passed",
+      "artifact": "validation/migration/arch-package.log",
+      "sha256": "1db801d01b9390881e9006caae36406818560dd673ef779d4f910d3d176ac63f"
+    },
+    "debian_build": {
+      "status": "passed",
+      "artifact": "validation/migration/debian-build.log",
+      "sha256": "19c8a29a47449fa22fd26581c2e462b31beeaccf7554df1c8bdcba4a993fa4a7"
+    },
+    "debian_install_render": {
+      "status": "passed",
+      "artifact": "validation/migration/debian-measurement.png",
+      "sha256": "dd7ce5cd5f755f0cc890aca0815f68f75140960c933c6d0e704ceea69f99d010"
+    },
+    "arch_relocated_runtime": {
+      "status": "passed",
+      "artifact": "validation/migration/arch-measurement.png",
+      "sha256": "b762960f2a6bc1b70a28d6cdf8473fbf67721fc7ca3317cb128fb3c1cd8ef0b6"
+    }
+  },
+  "packages": {
+    "dist/f3d-clip-4.0.1-2-x86_64.pkg.tar.zst": "05a6d0da449c1c1f12c7f277c9b477c093d1d516cfeb216e87ad4a2385aaf2e0",
+    "dist/f3d-clip_4.0.1-2_amd64.deb": "3dd27f9ad4990218f0240f7ae1b4909acb48393c56b81b8bfe26dc59e1b5920c"
+  },
+  "limits": [
+    "40-unit measurement uses scripted points; full surface-picking and unit accuracy acceptance is pending.",
+    "Cache concurrency fixture uses a renamed assembly; its placement warnings are preserved and excluded from placement acceptance.",
+    "No controlled frame-rate comparison with SolidWorks was performed.",
+    "Debian package was installed and rendered in the sid build container, not validated on Debian stable or Ubuntu."
+  ]
+}

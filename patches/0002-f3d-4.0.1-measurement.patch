@@ -1,0 +1,649 @@
+--- a/library/src/interactor_impl.cxx
++++ b/library/src/interactor_impl.cxx
+@@ -1001,6 +1001,54 @@
+     complOptionNames);
+ 
+   this->addCommand(
++    "measure",
++    [&](const std::vector<std::string>& args)
++    {
++      check_args(args, 0, "measure");
++      vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(
++        this->Internals->Window.GetRenderWindow()->GetRenderers()->GetFirstRenderer());
++      if (!ren)
++      {
++        return;
++      }
++      ren->SetMeasuring(!ren->GetMeasuring());
++      this->Internals->RenderRequested = true;
++    },
++    command_documentation_t{ "measure", "toggle surface distance measurement, click two points" });
++
++  this->addCommand(
++    "measure_point",
++    [&](const std::vector<std::string>& args)
++    {
++      check_args(args, 3, "measure_point");
++      vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(
++        this->Internals->Window.GetRenderWindow()->GetRenderers()->GetFirstRenderer());
++      if (!ren)
++      {
++        return;
++      }
++      ren->AddMeasurePoint(std::stod(args[0]), std::stod(args[1]), std::stod(args[2]));
++      this->Internals->RenderRequested = true;
++    },
++    command_documentation_t{ "measure_point x y z", "add a measurement point at model coordinates" });
++
++  this->addCommand(
++    "measure_clear",
++    [&](const std::vector<std::string>& args)
++    {
++      check_args(args, 0, "measure_clear");
++      vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(
++        this->Internals->Window.GetRenderWindow()->GetRenderers()->GetFirstRenderer());
++      if (!ren)
++      {
++        return;
++      }
++      ren->ClearMeasurement();
++      this->Internals->RenderRequested = true;
++    },
++    command_documentation_t{ "measure_clear", "clear measurement points" });
++
++  this->addCommand(
+     "cycle",
+     [&](const std::vector<std::string>& args)
+     {
+@@ -1691,6 +1739,12 @@
+   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "C"}, .Commands = {"cycle render.clip.axis"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Clipping axis", std::cref(opts.render.clip.axis)), .Type = f3d::interactor::BindingType::CYCLIC});
+   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "Bracketright"}, .Commands = {"increase render.clip.offset"}, .Group = "Scene", .DocCallback = std::bind(docDbl, "Clipping offset", std::cref(opts.render.clip.offset)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
+   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "Bracketleft"}, .Commands = {"decrease render.clip.offset"}, .Group = "Scene", .DocCallback = std::bind(docDbl, "Clipping offset", std::cref(opts.render.clip.offset)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
++  this->addBinding({.Bind = {mod_t::NONE, "D"}, .Commands = {"measure"}, .Group = "Scene", .DocCallback = [this]()
++  {
++    vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(
++      this->Internals->Window.GetRenderWindow()->GetRenderers()->GetFirstRenderer());
++    return std::pair(std::string("Measure distance"), std::string(ren && ren->GetMeasuring() ? "ON" : "OFF"));
++  }, .Type = f3d::interactor::BindingType::TOGGLE, .Notify = true});
+   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "E"}, .Commands = {"toggle render.show_edges"},.Group = "Scene", .DocCallback = std::bind(docTglOpt, "Toggle edges display", std::cref(opts.render.show_edges)), .Type = f3d::interactor::BindingType::TOGGLE});
+   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "X"}, .Commands = {"toggle ui.axis"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Toggle axes display", std::cref(opts.ui.axis)), .Type = f3d::interactor::BindingType::TOGGLE});
+   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "G"}, .Commands = {"toggle render.grid.enable"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Toggle grid display", std::cref(opts.render.grid.enable)), .Type = f3d::interactor::BindingType::TOGGLE});
+--- a/vtkext/private/module/vtkF3DImguiActor.cxx
++++ b/vtkext/private/module/vtkF3DImguiActor.cxx
+@@ -38,19 +38,17 @@
+ #endif
+ 
+ #include <imgui.h>
+-#include <algorithm>
+-#include <cctype>
+-#include <functional>
+-#include <memory>
+-#include <set>
+ 
+ #include <algorithm>
+ #include <array>
++#include <cctype>
+ #include <cstdint>
+ #include <functional>
+ #include <iomanip>
++#include <memory>
+ #include <numeric>
+ #include <optional>
++#include <set>
+ #include <sstream>
+ #include <string>
+ 
+@@ -115,6 +113,17 @@
+     this->Matches = std::move(matches);
+   }
+ 
++  void SetScrollTarget(int importerId, int nodeId)
++  {
++    this->ScrollImporterId = importerId;
++    this->ScrollNodeId = nodeId;
++  }
++
++  void SetSelectionFromTreeFlag(bool* flag)
++  {
++    this->SelectionFromTree = flag;
++  }
++
+ protected:
+   void EndSubTree(int vtkNotUsed(nodeid)) override
+   {
+@@ -160,7 +169,17 @@
+     int selectedImporter = -1;
+     int selectedNode = -1;
+     this->MetaImporter->GetSelectedNode(selectedImporter, selectedNode);
+-    const bool selected = (selectedImporter == this->ImporterId && selectedNode == nodeid);
++    const bool sameImporter = (this->ImporterId == selectedImporter && selectedNode >= 0);
++    bool selected = (sameImporter && selectedNode == nodeid);
++    bool selectedThroughCollapsedRow = false;
++    if (!selected && sameImporter && !this->CurrentNodeOpened &&
++      this->IsAncestorOf(nodeid, selectedNode))
++    {
++      // The selected node is hidden below a collapsed row: highlight the row
++      // that stands for it so a pick in the 3D view still shows up in the tree.
++      selected = true;
++      selectedThroughCollapsedRow = true;
++    }
+ 
+     ImGui::PushID(uuid);
+     if (ImGui::Checkbox("##visible", &visible))
+@@ -181,6 +200,10 @@
+     if (ImGui::Selectable(vtkF3DMetaImporter::GetNodeLabel(this->GetAssembly(), nodeid),
+           selected, ImGuiSelectableFlags_AllowDoubleClick))
+     {
++      if (this->SelectionFromTree)
++      {
++        *this->SelectionFromTree = true;
++      }
+       this->MetaImporter->SetSelectedNode(this->ImporterId, nodeid);
+ 
+       vtkF3DRenderer* renderer =
+@@ -199,6 +222,13 @@
+       }
+     }
+ 
++    if (this->ImporterId == this->ScrollImporterId &&
++      (nodeid == this->ScrollNodeId || selectedThroughCollapsedRow))
++    {
++      // Reveal rows that were selected from the 3D view.
++      ImGui::SetScrollHereY(0.5f);
++    }
++
+     if (selected)
+     {
+       ImGui::PopStyleColor();
+@@ -209,11 +239,27 @@
+   }
+ 
+ private:
++  bool IsAncestorOf(int ancestorId, int nodeId)
++  {
++    for (int cur = this->GetAssembly()->GetParent(nodeId); cur >= 0;
++         cur = this->GetAssembly()->GetParent(cur))
++    {
++      if (cur == ancestorId)
++      {
++        return true;
++      }
++    }
++    return false;
++  }
++
+   std::shared_ptr<const std::set<int>> Matches;
+   bool CurrentNodeOpened = true;
+   vtkOpenGLRenderWindow* RenderWindow = nullptr;
+   vtkF3DMetaImporter* MetaImporter = nullptr;
+   int ImporterId = -1;
++  int ScrollImporterId = -1;
++  int ScrollNodeId = -1;
++  bool* SelectionFromTree = nullptr;
+ };
+ vtkStandardNewMacro(vtkF3DRenderDataAssemblyVisitor);
+ 
+@@ -477,11 +523,15 @@
+   };
+ 
+   std::array<char, 256> SearchFilter = {};
++  int LastSelectedImporter = -1;
++  int LastSelectedNode = -1;
+   SearchMode CurrentSearchMode = SearchMode::Description;
+   bool SearchFocusRequested = false;
+   float CheatSheetWidth = 0.f;
+   std::map<std::string, ImFont*> ExtraFonts;
+   std::string ClipboardText;
++  bool ScrollToSelection = false;
++  bool SelectionFromTree = false;
+ };
+ 
+ namespace
+@@ -690,6 +740,22 @@
+   vtkF3DMetaImporter* importer = ren->GetMetaImporter();
+   assert(importer != nullptr);
+ 
++  int selectedImporter = -1;
++  int selectedNode = -1;
++  importer->GetSelectedNode(selectedImporter, selectedNode);
++  if (selectedImporter != this->Pimpl->LastSelectedImporter ||
++    selectedNode != this->Pimpl->LastSelectedNode)
++  {
++    this->Pimpl->LastSelectedImporter = selectedImporter;
++    this->Pimpl->LastSelectedNode = selectedNode;
++    // Only pull the tree to a selection that came from outside the tree itself,
++    // a row clicked in the tree is already visible.
++    this->Pimpl->ScrollToSelection = !this->Pimpl->SelectionFromTree;
++  }
++  this->Pimpl->SelectionFromTree = false;
++  const bool scrollToSelection = this->Pimpl->ScrollToSelection;
++  this->Pimpl->ScrollToSelection = false;
++
+   for (int i = 0; i < importer->GetImporterInfoCount(); i++)
+   {
+     const vtkF3DMetaImporter::ImporterInfo& info = importer->GetImporterInfo(i);
+@@ -726,11 +792,69 @@
+     visitor->SetRenderWindow(renWin);
+     visitor->SetMetaImporter(importer);
+     visitor->SetImporterIndex(i);
++    visitor->SetSelectionFromTreeFlag(&this->Pimpl->SelectionFromTree);
++    if (scrollToSelection)
++    {
++      visitor->SetScrollTarget(selectedImporter, selectedNode);
++    }
+ 
+     info.DataAssembly->Visit(vtkDataAssembly::GetRootNode(), visitor);
+   }
+ 
+   ImGui::End();
++}
++
++//----------------------------------------------------------------------------
++void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
++{
++  vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(renWin->GetRenderers()->GetFirstRenderer());
++  if (!ren)
++  {
++    return;
++  }
++
++  const int pointCount = ren->GetMeasurePointCount();
++  if (!ren->GetMeasuring() && pointCount == 0)
++  {
++    return;
++  }
++
++  const ImGuiViewport* viewport = ImGui::GetMainViewport();
++  assert(viewport);
++  constexpr float margin = F3DStyle::GetDefaultMargin();
++
++  ImGui::SetNextWindowPos(
++    ImVec2(margin, viewport->WorkSize.y - margin), ImGuiCond_Always, ImVec2(0.f, 1.f));
++  ImGui::SetNextWindowSize(ImVec2(360.f, pointCount >= 2 ? 112.f : 92.f), ImGuiCond_Always);
++
++  const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
++    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse |
++    ImGuiWindowFlags_NoBringToFrontOnFocus;
++
++  ImGui::Begin("Measurement", nullptr, flags);
++
++  if (pointCount >= 2)
++  {
++    double p0[3];
++    double p1[3];
++    ren->GetMeasurePoint(0, p0);
++    ren->GetMeasurePoint(1, p1);
++    ImGui::Text("Distance: %.3f", ren->GetMeasureDistance());
++    ImGui::Text("dX %.3f   dY %.3f   dZ %.3f", p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
++    ImGui::TextDisabled("model units (mm for CAD files)");
++  }
++  else if (pointCount == 1)
++  {
++    ImGui::Text("Measure: click the second point");
++    ImGui::TextDisabled("D exits, third click restarts");
++  }
++  else
++  {
++    ImGui::Text("Measure: click the first point");
++    ImGui::TextDisabled("D exits");
++  }
++
++  ImGui::End();
+ }
+ 
+ //----------------------------------------------------------------------------
+--- a/vtkext/private/module/vtkF3DImguiActor.h
++++ b/vtkext/private/module/vtkF3DImguiActor.h
+@@ -65,6 +65,7 @@
+    * Render the scene hierarchy UI widget
+    */
+   void RenderSceneHierarchy(vtkOpenGLRenderWindow* renWin) override;
++  void RenderMeasurement(vtkOpenGLRenderWindow* renWin) override;
+ 
+   /**
+    * Render the filename UI widget
+--- a/vtkext/private/module/vtkF3DInteractorStyle.cxx
++++ b/vtkext/private/module/vtkF3DInteractorStyle.cxx
+@@ -6,12 +6,13 @@
+ #include "vtkF3DUserEvents.h"
+ 
+ #include <vtkActorCollection.h>
++#include <vtkCellPicker.h>
+ #include <vtkCamera.h>
+ #include <vtkDataAssembly.h>
+ #include <vtkMath.h>
+ #include <vtkNew.h>
+ #include <vtkObjectFactory.h>
+-#include <vtkPropPicker.h>
++
+ #include <vtkRenderWindow.h>
+ #include <vtkRenderWindowInteractor.h>
+ #include <vtkRendererCollection.h>
+@@ -61,7 +62,11 @@
+     return;
+   }
+ 
+-  vtkNew<vtkPropPicker> picker;
++  // vtkCellPicker intersects the geometry with the view ray. Hardware picking
++  // (vtkPropPicker) comes back empty with F3D's custom render passes, and the
++  // exact hit point is what measurement needs anyway.
++  vtkNew<vtkCellPicker> picker;
++  picker->SetTolerance(0.005);
+   picker->Pick(x, y, 0, this->CurrentRenderer);
+   vtkActor* pickedActor = picker->GetActor();
+ 
+@@ -73,6 +78,19 @@
+     return;
+   }
+ 
++  // Rendering uses the importer's coloring actors, which are clones of the
++  // actors kept in the actor collections. Map the picked clone back to the
++  // original actor so the flat_actor_id lookup works.
++  vtkActor* modelActor = pickedActor;
++  for (const auto& coloring : importer->GetColoringActorsAndMappers())
++  {
++    if (coloring.Actor == pickedActor)
++    {
++      modelActor = coloring.OriginalActor;
++      break;
++    }
++  }
++
+   for (int i = 0; i < importer->GetImporterInfoCount(); ++i)
+   {
+     const vtkF3DMetaImporter::ImporterInfo& info = importer->GetImporterInfo(i);
+@@ -82,26 +100,49 @@
+       continue;
+     }
+ 
+-    const int flatActorId = actors->IsItemPresent(pickedActor) - 1;
+-    F3DLog::Print(F3DLog::Severity::Debug,
+-      "Pick: importer " + std::to_string(i) + " actors " +
+-        std::to_string(actors->GetNumberOfItems()) + " flatActorId " +
+-        std::to_string(flatActorId));
++    const int flatActorId = actors->IsItemPresent(modelActor) - 1;
+     if (flatActorId < 0)
+     {
+       continue;
+     }
+ 
++    if (renderer->GetMeasuring())
++    {
++      double picked[3];
++      picker->GetPickPosition(picked);
++      renderer->AddMeasurePoint(picked[0], picked[1], picked[2]);
++      this->Interactor->Render();
++      return;
++    }
++
+     vtkDataAssembly* assembly = info.DataAssembly;
+     for (int nodeId : assembly->GetChildNodes(assembly->GetRootNode(), true))
+     {
+-      if (assembly->GetAttributeOrDefault(nodeId, "flat_actor_id", -1) == flatActorId)
++      if (assembly->GetAttributeOrDefault(nodeId, "flat_actor_id", -1) != flatActorId)
++      {
++        continue;
++      }
++
++      // MetaImporter collapses single-child wrapper nodes on load, so the node
++      // carrying flat_actor_id is normally hidden and the row the scene
++      // hierarchy draws for this actor is its outermost single-child ancestor
++      // that has a label. Select that row so the tree highlights it.
++      int rowNodeId = nodeId;
++      while (true)
+       {
+-        importer->SetSelectedNode(i, nodeId);
+-        renderer->UpdateSelection(true);
+-        this->Interactor->Render();
+-        return;
++        const int parent = assembly->GetParent(rowNodeId);
++        if (parent <= 0 || assembly->GetNumberOfChildren(parent) != 1 ||
++          !assembly->HasAttribute(parent, "label"))
++        {
++          break;
++        }
++        rowNodeId = parent;
+       }
++
++      importer->SetSelectedNode(i, rowNodeId);
++      renderer->UpdateSelection(true);
++      this->Interactor->Render();
++      return;
+     }
+   }
+ }
+--- a/vtkext/private/module/vtkF3DRenderer.cxx
++++ b/vtkext/private/module/vtkF3DRenderer.cxx
+@@ -45,6 +45,10 @@
+ #include <vtkImageReader2Factory.h>
+ #include <vtkOutlineFilter.h>
+ #include <vtkPolyDataMapper.h>
++#include <vtkLineSource.h>
++#include <vtkProperty.h>
++#include <vtkSphereSource.h>
++#include <vtkTubeFilter.h>
+ #include <vtkLight.h>
+ #include <vtkLightCollection.h>
+ #include <vtkMath.h>
+@@ -2307,6 +2311,129 @@
+ }
+ 
+ //----------------------------------------------------------------------------
++void vtkF3DRenderer::ClearMeasurementActors()
++{
++  for (auto& actor : this->MeasureActors)
++  {
++    this->RemoveActor(actor);
++  }
++  this->MeasureActors.clear();
++}
++
++//----------------------------------------------------------------------------
++void vtkF3DRenderer::SetMeasuring(bool measuring)
++{
++  this->Measuring = measuring;
++  if (!measuring)
++  {
++    this->ClearMeasurement();
++  }
++}
++
++//----------------------------------------------------------------------------
++bool vtkF3DRenderer::GetMeasuring() const
++{
++  return this->Measuring;
++}
++
++//----------------------------------------------------------------------------
++void vtkF3DRenderer::ClearMeasurement()
++{
++  this->MeasurePoints.clear();
++  this->ClearMeasurementActors();
++}
++
++//----------------------------------------------------------------------------
++void vtkF3DRenderer::AddMeasurePoint(double x, double y, double z)
++{
++  // A third click starts a new measurement.
++  if (this->MeasurePoints.size() >= 2)
++  {
++    this->ClearMeasurement();
++  }
++  this->MeasurePoints.push_back({ x, y, z });
++
++  // Marker size follows the model size so it stays visible at any zoom level.
++  double bounds[6];
++  this->ComputeVisiblePropBounds(bounds);
++  double radius = 1.0;
++  if (bounds[0] <= bounds[1])
++  {
++    const double dx = bounds[1] - bounds[0];
++    const double dy = bounds[3] - bounds[2];
++    const double dz = bounds[5] - bounds[4];
++    const double diag = std::sqrt(dx * dx + dy * dy + dz * dz);
++    if (diag > 0.0)
++    {
++      radius = diag * 0.008;
++    }
++  }
++
++  vtkNew<vtkSphereSource> sphere;
++  sphere->SetCenter(x, y, z);
++  sphere->SetRadius(radius);
++  sphere->SetThetaResolution(24);
++  sphere->SetPhiResolution(16);
++  vtkNew<vtkPolyDataMapper> markerMapper;
++  markerMapper->SetInputConnection(sphere->GetOutputPort());
++  vtkNew<vtkActor> marker;
++  marker->SetMapper(markerMapper);
++  marker->GetProperty()->SetColor(1.0, 0.55, 0.1);
++  marker->GetProperty()->LightingOff();
++  this->AddActor(marker);
++  this->MeasureActors.push_back(marker);
++
++  if (this->MeasurePoints.size() == 2)
++  {
++    vtkNew<vtkLineSource> line;
++    line->SetPoint1(this->MeasurePoints[0].data());
++    line->SetPoint2(this->MeasurePoints[1].data());
++    vtkNew<vtkTubeFilter> tube;
++    tube->SetInputConnection(line->GetOutputPort());
++    tube->SetRadius(radius * 0.45);
++    tube->SetNumberOfSides(12);
++    vtkNew<vtkPolyDataMapper> lineMapper;
++    lineMapper->SetInputConnection(tube->GetOutputPort());
++    vtkNew<vtkActor> lineActor;
++    lineActor->SetMapper(lineMapper);
++    lineActor->GetProperty()->SetColor(1.0, 0.55, 0.1);
++    lineActor->GetProperty()->LightingOff();
++    this->AddActor(lineActor);
++    this->MeasureActors.push_back(lineActor);
++  }
++}
++
++//----------------------------------------------------------------------------
++int vtkF3DRenderer::GetMeasurePointCount() const
++{
++  return static_cast<int>(this->MeasurePoints.size());
++}
++
++//----------------------------------------------------------------------------
++double vtkF3DRenderer::GetMeasureDistance() const
++{
++  if (this->MeasurePoints.size() < 2)
++  {
++    return -1.0;
++  }
++  double delta[3];
++  vtkMath::Subtract(this->MeasurePoints[1].data(), this->MeasurePoints[0].data(), delta);
++  return vtkMath::Norm(delta);
++}
++
++//----------------------------------------------------------------------------
++void vtkF3DRenderer::GetMeasurePoint(int index, double point[3]) const
++{
++  if (index < 0 || index >= static_cast<int>(this->MeasurePoints.size()))
++  {
++    return;
++  }
++  point[0] = this->MeasurePoints[index][0];
++  point[1] = this->MeasurePoints[index][1];
++  point[2] = this->MeasurePoints[index][2];
++}
++
++//----------------------------------------------------------------------------
+ void vtkF3DRenderer::ZoomToActors(const std::vector<vtkActor*>& actors)
+ {
+   double bounds[6] = { VTK_DOUBLE_MAX, VTK_DOUBLE_MIN, VTK_DOUBLE_MAX, VTK_DOUBLE_MIN,
+@@ -2528,6 +2655,30 @@
+ {
+   assert(this->Importer);
+ 
++  // Float the measurement markers slightly toward the camera so a marker centred
++  // on the surface is not half buried inside the model.
++  if (!this->MeasureActors.empty())
++  {
++    double direction[3];
++    this->GetActiveCamera()->GetDirectionOfProjection(direction);
++    double bounds[6];
++    this->ComputeVisiblePropBounds(bounds);
++    double epsilon = 0.0;
++    if (bounds[0] <= bounds[1])
++    {
++      const double dx = bounds[1] - bounds[0];
++      const double dy = bounds[3] - bounds[2];
++      const double dz = bounds[5] - bounds[4];
++      epsilon = std::sqrt(dx * dx + dy * dy + dz * dz) * 0.002;
++    }
++    vtkNew<vtkTransform> offset;
++    offset->Translate(-direction[0] * epsilon, -direction[1] * epsilon, -direction[2] * epsilon);
++    for (auto& actor : this->MeasureActors)
++    {
++      actor->SetUserMatrix(offset->GetMatrix());
++    }
++  }
++
+   // Handle importer changes
+   // XXX: Importer only modify itself when adding a new importer,
+   // not when updating at a time step
+--- a/vtkext/private/module/vtkF3DRenderer.h
++++ b/vtkext/private/module/vtkF3DRenderer.h
+@@ -153,6 +153,18 @@
+    * Update the visual highlight and optionally move the camera to the current selection.
+    */
+   void UpdateSelection(bool zoom);
++
++  /**
++   * Measurement mode: two clicks on the model surface display the distance between them.
++   * AddMeasurePoint starts a new measurement once two points are already set.
++   */
++  void SetMeasuring(bool measuring);
++  bool GetMeasuring() const;
++  void AddMeasurePoint(double x, double y, double z);
++  void ClearMeasurement();
++  int GetMeasurePointCount() const;
++  double GetMeasureDistance() const;
++  void GetMeasurePoint(int index, double point[3]) const;
+   ///@}
+ 
+   using vtkOpenGLRenderer::SetBackground;
+@@ -898,6 +910,11 @@
+   };
+   std::vector<SelectionEntry> SelectedEntries;
+   std::vector<vtkSmartPointer<vtkActor>> SelectionOutlines;
++
++  bool Measuring = false;
++  std::vector<std::array<double, 3>> MeasurePoints;
++  std::vector<vtkSmartPointer<vtkActor>> MeasureActors;
++  void ClearMeasurementActors();
+   void ClearSelectionHighlight();
+   void ZoomToActors(const std::vector<vtkActor*>& actors);
+   bool TimerVisible = false;
+--- a/vtkext/private/module/vtkF3DUIActor.cxx
++++ b/vtkext/private/module/vtkF3DUIActor.cxx
+@@ -302,6 +302,9 @@
+     }
+   }
+ 
++  // Measurement is independent of the other overlays.
++  this->RenderMeasurement(renWin);
++
+   if (this->ConsoleBadgeEnabled)
+   {
+     this->RenderConsoleBadge();
+--- a/vtkext/private/module/vtkF3DUIActor.h
++++ b/vtkext/private/module/vtkF3DUIActor.h
+@@ -317,6 +317,13 @@
+   }
+ 
+   /**
++   * Render the measurement UI widget
++   */
++  virtual void RenderMeasurement(vtkOpenGLRenderWindow*)
++  {
++  }
++
++  /**
+    * Render the filename UI widget
+    */
+   virtual void RenderFileName()

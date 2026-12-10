@@ -1,0 +1,4 @@
+#!/bin/sh
+# Wrapper for the patched F3D build installed in /opt/f3d-clip
+export LD_LIBRARY_PATH="/opt/f3d-clip/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec /opt/f3d-clip/bin/f3d "$@"

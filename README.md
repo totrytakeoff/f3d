@@ -1,110 +1,51 @@
-[![CI](https://img.shields.io/github/actions/workflow/status/f3d-app/f3d/ci.yml?label=CI&logo=github)](https://github.com/f3d-app/f3d/actions/workflows/ci.yml) [![Packaging](https://img.shields.io/github/actions/workflow/status/f3d-app/f3d-superbuild/nightly.yml?label=Packaging&logo=github)](https://github.com/f3d-app/f3d-superbuild) [![codecov](https://codecov.io/gh/f3d-app/f3d/branch/master/graph/badge.svg?token=siwG82IXK7)](https://codecov.io/gh/f3d-app/f3d) [![Downloads](https://img.shields.io/github/downloads/f3d-app/f3d/total.svg)](https://github.com/f3d-app/f3d/releases) [![Sponsors](https://img.shields.io/static/v1?label=Sponsor&message=%E2%9D%A4&logo=GitHub&color=%23fe8e86)](https://f3d.app/thanks) [![Discord](https://discordapp.com/api/guilds/1046005690809978911/widget.png?style=shield)](https://discord.f3d.app) [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](CODE_OF_CONDUCT.md)
+# f3d 工作项目
 
-# F3D - fast and minimalist 3D viewer
+项目名称待定，正式工作目录为 `/home/myself/workspace/f3d`。目前基于 F3D 4.0.1 开发，命令和软件包暂沿用 `f3d-clip`，版本修订为 `4.0.1-2`。
 
-By the F3D-APP Foundation.
+提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、轴向拖拽剖切和两点表面测量。SolidWorks 输入由独立的 FreeCADOpenSW 转换器处理。测量基于显示三角面，精确建模与配合编辑仍在 CAD 中完成。
 
-<img src="https://raw.githubusercontent.com/f3d-app/f3d/master/resources/logo.svg" align="left" width="20px"/>
-F3D (pronounced `/fɛd/`) is a fast and minimalist 3D viewer desktop application. It supports many file formats, from digital content to scientific datasets, including glTF, USD, STL, STEP, PLY, OBJ, FBX, and Alembic. It can show animations, generate thumbnails, and provide many rendering and texturing options including real-time physically based rendering and raytracing.
-<br clear="left"/>
+## 本机运行
 
-It is fully controllable from the command line and supports configuration files. It supports interactive hotkeys, drag and drop, and integration into file managers.
-
-F3D also contains libf3d, a simple library to render meshes, with a C++17 API and C, Python, Java, and JavaScript bindings.
-
-<img src="https://media.githubusercontent.com/media/f3d-app/f3d-website/refs/heads/main/static/images/typical.png" width="640" />
-
-_A typical render by F3D_
-
-<img src="https://user-images.githubusercontent.com/3129530/194735261-dd6f1c1c-fa57-47b0-9d27-f735d18ccd5e.gif" width="640" />
-
-_Animation of a glTF file within F3D_
-
-<img src="https://media.githubusercontent.com/media/f3d-app/f3d-website/refs/heads/main/static/images/directScalars.png" width="640" />
-
-_A direct scalars render by F3D_
-
-See the [gallery](https://f3d.app/gallery) for more images, take a look at the [changelog](doc/CHANGELOG.md) or go to the [download page](https://f3d.app/download) to download and install F3D!
-
-You can even use F3D directly in your [browser](https://f3d.app/viewer)!
-
-If you need any help or want to discuss with other F3D users and developers, head over to our [Discord](https://discord.f3d.app).
-
-# Installation
-
-Install F3D from the [download page](https://f3d.app/download), which lists the latest release packages and installation options for supported platforms. Once installed, the `f3d` command should be available from your terminal.
-
-# Quickstart
-
-Open a file directly in F3D or from the command line by running:
-
-```
-f3d /path/to/file.ext
+```bash
+cd /home/myself/workspace/f3d
+./bin/stepview /absolute/path/model.step
+./bin/swview /absolute/path/model.SLDASM
 ```
 
-Optionally, append `--output=/path/to/img.png` to save the rendering into an image file.
+`H` 切换部件树，`D` 切换两点测量，`C` 切换轴向剖切。树中单击选择，双击隔离/恢复。详细操作见 [USAGE](docs/USAGE.md)。
 
-See the [quickstart guide](doc/user/01-QUICKSTART.md) for more information about getting started with F3D.
+SW 支持依赖 FreeCAD 和 [FreeCADOpenSW](../SW/FreeCADOpenSW/README.md)。可通过 `FREECAD_OPENSW_ADDON` 指定插件目录。
 
-# Documentation
+## 构建与打包
 
-- To get started, please take a look at the [user documentation](doc/user/01-QUICKSTART.md).
-- If you need any help, are looking for a feature or found a bug, please open an [issue](https://github.com/f3d-app/f3d/issues).
-- If you want to use the libf3d, please take a look at its [documentation](doc/libf3d/01-OVERVIEW.md).
-- If you want to build F3D, please take a look at the [contribution guide](CONTRIBUTING.md).
+本机已迁入完整源码、现有上游 Git 记录和 Claude 会话的功能改动。直接构建当前检出的源码，构建输出写入 `build/`。
 
-# Support
+```bash
+BUILD_JOBS=4 ./scripts/build.sh
+PKGDEST="$PWD/dist" makepkg -f --nodeps
+```
 
-F3D needs your help!
+构建脚本使用 Arch 的开发工具、VTK、OCCT 和 fmt 等依赖。FastFloat 与 gl2ps 的本机构建兼容处理保留在脚本中，必要时下载并解包到 `.deps/`。新运行库发布到 `payload/opt`，随后 `bin/f3d-clip` 即使用本次构建。
 
-If you can, please consider sponsoring F3D. Even a small donation would help us offset the recurring maintenance costs.
-With enough sponsors, F3D can grow faster and stronger! Read the [sponsorship page](https://f3d.app/thanks).
+Debian 构建使用整个项目根目录作为上下文。
 
-If you are an industry user of F3D and want to make sure it can keep growing and being maintained, [please reach out](https://f3d.app/thanks)!
+```bash
+docker build --network host --build-arg BUILD_JOBS=4 \
+  -f deb/Dockerfile -t f3d-workspace-deb .
+mkdir -p dist
+container=$(docker create f3d-workspace-deb)
+docker cp "$container:/out/." dist/
+docker rm "$container"
+```
 
-In any case, please star it on GitHub and share the word about it!
+Debian 包使用 sid 环境构建，兼容范围由其实际 libc/VTK/OCCT 依赖决定。历史包与本轮包分别保存在 `dist/legacy/` 和 `dist/`，哈希见对应清单。
 
-## Sponsors
+## 项目资料
 
-Many thanks to our sponsors for supporting F3D
+- [项目现状](docs/PROJECT_STATUS.md)记录已完成能力、当前验证与后续事项。
+- [迁移记录](docs/MIGRATION.md)记录来源、目录对应和版本基线。
+- [开发约定](AGENTS.md)说明源码入口、构建产物和验证范围。
+- [上游 README](docs/UPSTREAM_README.md)、[贡献指南](CONTRIBUTING.md)和 [AI 使用政策](AI_POLICY.md)保留在源码中。
+- `docs/HANDOVER.md` 和 `docs/TAKEOVER.md` 保留历史交接内容，当前状态以本页及项目现状文档为准。
 
-<a href="https://nlnet.nl/project/F3D/" target="_blank"><img src="https://nlnet.nl/image/logos/NGI0Core_tag.svg" height="45"/></a>
-<a href="https://www.testmuai.com/?utm_medium=sponsor&utm_source=f3d-app" target="_blank"><img src="https://github.com/f3d-app/f3d-website/raw/refs/heads/main/static/sponsors/testmu.svg" height="32"/></a>
-<a href="https://www.opendronemap.org/" target="_blank"><img src="https://f3d.app/assets/images/opendronemap-95d4ad6e24c091a06ec00e1828e1eb38.png" height="45" /></a>
-
-# Vision
-
-As a minimalist 3D viewer F3D aims to:
-
-- Support as many 3D file formats as possible
-- Support many types of renderings (textures, edges, etc... ) and visualizations (meshes, volumic, point sprites)
-- Support any and all use-cases dealing with 3D datasets
-- Let any user easily and quickly view any model with good defaults
-- Be as configurable as possible
-- Be fully controllable from the command line and configuration file
-- Be usable non-interactively
-- Be as modular as possible to be built with a small number of dependencies
-
-but there is no plan to:
-
-- Provide a classic mouse-based UI, with menus and buttons
-- Provide data processing tools
-- Provide export feature
-
-# Contributing
-
-F3D is a community-driven, inclusive and beginner-friendly project. We love to see how the project is growing thanks to the contributions from the community. We would love to see your face in the list below! If you want to contribute to F3D, you are very welcome to! Take a look at our [contribution documentation](CONTRIBUTING.md), [governance documentation](doc/dev/11-GOVERNANCE.md) and [code of conduct](CODE_OF_CONDUCT.md).
-
-<a href="https://github.com/f3d-app/f3d/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=f3d-app/f3d" />
-</a>
-
-# Acknowledgments
-
-F3D was initially created by [Kitware SAS](https://www.kitware.eu/), by Joachim Pouderoux, Michael Migliore and Mathieu Westphal, and is relying on many awesome open source projects, including [VTK](https://vtk.org/), [OCCT](https://dev.opencascade.org/), [Assimp](https://www.assimp.org/), [Alembic](http://www.alembic.io/), [Draco](https://google.github.io/draco/), [web-ifc](https://github.com/ThatOpen/engine_web-ifc), [OpenUSD](https://openusd.org/release/index.html), [OpenVDB](https://www.openvdb.org/), [PDAL](https://pdal.org), [OSPRay](https://www.ospray.org/) and [ImGui](https://github.com/ocornut/imgui/).
-
-# License
-
-F3D can be used and distributed under the 3-Clause BSD License, see the [license](LICENSE.md).
-F3D integrates the sources of other libraries and tools, all under permissive licenses, see the [third party licenses](THIRD_PARTY_LICENSES.md).
-F3D packages rely on other libraries and tools, all under permissive licenses, all listed in the respective packages.
+上游 F3D 采用 [BSD-3-Clause](LICENSE.md)，第三方许可见 [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES.md)。FreeCADOpenSW 的许可与交付位于其独立目录中。

@@ -2596,6 +2596,19 @@ void vtkF3DRenderer::UpdateClipPlaneVisual(const double u[3], const double v[3])
 }
 
 //----------------------------------------------------------------------------
+void vtkF3DRenderer::RestoreClipBackfaces()
+{
+  for (auto& [actor, savedProp] : this->SavedBackfaceProperties)
+  {
+    if (actor)
+    {
+      actor->SetBackfaceProperty(savedProp);
+    }
+  }
+  this->SavedBackfaceProperties.clear();
+}
+
+//----------------------------------------------------------------------------
 void vtkF3DRenderer::ApplyClipping()
 {
   vtkActorCollection* actors = this->GetActors();
@@ -2609,6 +2622,7 @@ void vtkF3DRenderer::ApplyClipping()
     double u[3] = { 1.0, 0.0, 0.0 };
     double v[3] = { 0.0, 1.0, 0.0 };
     this->UpdateClipPlaneVisual(u, v);
+    this->RestoreClipBackfaces();
 
     actors->InitTraversal();
     while (vtkActor* actor = actors->GetNextActor())
@@ -2640,6 +2654,22 @@ void vtkF3DRenderer::ApplyClipping()
   this->ClipPlanes->RemoveAllItems();
   this->ClipPlanes->AddItem(this->ClipPlane);
 
+  if (this->Clip.BackfaceColorEnabled)
+  {
+    if (!this->ClipBackfaceProperty)
+    {
+      this->ClipBackfaceProperty = vtkSmartPointer<vtkProperty>::New();
+      this->ClipBackfaceProperty->SetColor(0.20, 0.24, 0.30);
+      this->ClipBackfaceProperty->SetAmbient(0.45);
+      this->ClipBackfaceProperty->SetDiffuse(0.55);
+      this->ClipBackfaceProperty->SetSpecular(0.0);
+    }
+  }
+  else
+  {
+    this->RestoreClipBackfaces();
+  }
+
   actors->InitTraversal();
   while (vtkActor* actor = actors->GetNextActor())
   {
@@ -2650,6 +2680,14 @@ void vtkF3DRenderer::ApplyClipping()
     if (vtkMapper* mapper = actor->GetMapper())
     {
       mapper->SetClippingPlanes(this->ClipPlanes);
+    }
+    if (this->Clip.BackfaceColorEnabled && actor->GetPickable())
+    {
+      if (this->SavedBackfaceProperties.find(actor) == this->SavedBackfaceProperties.end())
+      {
+        this->SavedBackfaceProperties[actor] = actor->GetBackfaceProperty();
+      }
+      actor->SetBackfaceProperty(this->ClipBackfaceProperty);
     }
   }
 
@@ -2731,14 +2769,14 @@ void vtkF3DRenderer::UpdateSelection(bool zoom)
     return;
   }
 
-  int selectedImporter = -1;
-  int selectedNode = -1;
-  this->Importer->GetSelectedNode(selectedImporter, selectedNode);
-
   std::vector<vtkActor*> actors;
-  if (selectedImporter >= 0 && selectedNode >= 0 &&
-    selectedImporter < this->Importer->GetImporterInfoCount())
+  for (const auto& [selectedImporter, selectedNode] : this->Importer->GetSelectedNodes())
   {
+    if (selectedImporter < 0 || selectedNode < 0 ||
+      selectedImporter >= this->Importer->GetImporterInfoCount())
+    {
+      continue;
+    }
     const vtkF3DMetaImporter::ImporterInfo& info =
       this->Importer->GetImporterInfo(selectedImporter);
     vtkActorCollection* collection = info.Importer->GetImportedActors();
@@ -2750,7 +2788,10 @@ void vtkF3DRenderer::UpdateSelection(bool zoom)
       {
         if (vtkActor* actor = vtkActor::SafeDownCast(collection->GetItemAsObject(flatActorId)))
         {
-          actors.push_back(actor);
+          if (std::find(actors.begin(), actors.end(), actor) == actors.end())
+          {
+            actors.push_back(actor);
+          }
         }
       }
       for (int child : assembly->GetChildNodes(nodeId, false))
@@ -2790,6 +2831,8 @@ void vtkF3DRenderer::UpdateSelection(bool zoom)
 
         vtkNew<vtkActor> outlineActor;
         outlineActor->SetMapper(outlineMapper);
+        outlineActor->SetPickable(false);
+        outlineActor->SetUseBounds(false);
         outlineActor->GetProperty()->SetColor(1.0, 0.55, 0.1);
         outlineActor->GetProperty()->SetLineWidth(3.0);
         outlineActor->GetProperty()->LightingOff();
@@ -2805,6 +2848,157 @@ void vtkF3DRenderer::UpdateSelection(bool zoom)
   {
     this->ZoomToActors(actors);
   }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetSelectedOpacity(double opacity)
+{
+  const double clamped = std::clamp(opacity, 0.05, 1.0);
+  for (auto& entry : this->SelectedEntries)
+  {
+    if (!entry.Actor)
+    {
+      continue;
+    }
+    vtkProperty* prop = entry.Actor->GetProperty();
+    if (this->OriginalActorMaterials.find(entry.Actor) == this->OriginalActorMaterials.end())
+    {
+      this->OriginalActorMaterials[entry.Actor] = ActorMaterialBackup{
+        { entry.Color[0], entry.Color[1], entry.Color[2] }, prop->GetOpacity(), prop->GetMetallic(),
+        prop->GetRoughness()
+      };
+    }
+    prop->SetOpacity(clamped);
+    if (this->Importer)
+    {
+      for (const auto& coloring : this->Importer->GetColoringActorsAndMappers())
+      {
+        if (coloring.OriginalActor == entry.Actor && coloring.Actor)
+        {
+          coloring.Actor->GetProperty()->SetOpacity(clamped);
+        }
+      }
+    }
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetSelectedMaterial(
+  const double color[3], double opacity, double metallic, double roughness)
+{
+  const double op = std::clamp(opacity, 0.05, 1.0);
+  const double met = std::clamp(metallic, 0.0, 1.0);
+  const double rough = std::clamp(roughness, 0.04, 1.0);
+  for (auto& entry : this->SelectedEntries)
+  {
+    if (!entry.Actor)
+    {
+      continue;
+    }
+    vtkProperty* prop = entry.Actor->GetProperty();
+    if (this->OriginalActorMaterials.find(entry.Actor) == this->OriginalActorMaterials.end())
+    {
+      this->OriginalActorMaterials[entry.Actor] = ActorMaterialBackup{
+        { entry.Color[0], entry.Color[1], entry.Color[2] }, prop->GetOpacity(), prop->GetMetallic(),
+        prop->GetRoughness()
+      };
+    }
+    entry.Color[0] = color[0];
+    entry.Color[1] = color[1];
+    entry.Color[2] = color[2];
+    prop->SetColor(color[0], color[1], color[2]);
+    prop->SetOpacity(op);
+    prop->SetMetallic(met);
+    prop->SetRoughness(rough);
+    if (this->Importer)
+    {
+      for (const auto& coloring : this->Importer->GetColoringActorsAndMappers())
+      {
+        if (coloring.OriginalActor == entry.Actor && coloring.Actor)
+        {
+          vtkProperty* cp = coloring.Actor->GetProperty();
+          cp->SetColor(color[0], color[1], color[2]);
+          cp->SetOpacity(op);
+          cp->SetMetallic(met);
+          cp->SetRoughness(rough);
+        }
+      }
+    }
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ResetSelectedMaterial()
+{
+  for (auto& entry : this->SelectedEntries)
+  {
+    if (!entry.Actor)
+    {
+      continue;
+    }
+    auto it = this->OriginalActorMaterials.find(entry.Actor);
+    if (it == this->OriginalActorMaterials.end())
+    {
+      continue;
+    }
+    const ActorMaterialBackup& orig = it->second;
+    entry.Color[0] = orig.Color[0];
+    entry.Color[1] = orig.Color[1];
+    entry.Color[2] = orig.Color[2];
+    vtkProperty* prop = entry.Actor->GetProperty();
+    prop->SetColor(1.0, 0.55, 0.1); // keep orange highlight while selected
+    prop->SetOpacity(orig.Opacity);
+    prop->SetMetallic(orig.Metallic);
+    prop->SetRoughness(orig.Roughness);
+    if (this->Importer)
+    {
+      for (const auto& coloring : this->Importer->GetColoringActorsAndMappers())
+      {
+        if (coloring.OriginalActor == entry.Actor && coloring.Actor)
+        {
+          vtkProperty* cp = coloring.Actor->GetProperty();
+          cp->SetColor(orig.Color[0], orig.Color[1], orig.Color[2]);
+          cp->SetOpacity(orig.Opacity);
+          cp->SetMetallic(orig.Metallic);
+          cp->SetRoughness(orig.Roughness);
+        }
+      }
+    }
+    this->OriginalActorMaterials.erase(it);
+  }
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::GetSelectedMaterial(
+  double color[3], double& opacity, double& metallic, double& roughness) const
+{
+  if (this->SelectedEntries.empty() || !this->SelectedEntries[0].Actor)
+  {
+    return false;
+  }
+  const auto& entry = this->SelectedEntries[0];
+  vtkProperty* prop = entry.Actor->GetProperty();
+  color[0] = entry.Color[0];
+  color[1] = entry.Color[1];
+  color[2] = entry.Color[2];
+  opacity = prop->GetOpacity();
+  metallic = prop->GetMetallic();
+  roughness = prop->GetRoughness();
+  return true;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::RequestContextMenu()
+{
+  this->ContextMenuRequested = true;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::ConsumeContextMenuRequest()
+{
+  const bool was = this->ContextMenuRequested;
+  this->ContextMenuRequested = false;
+  return was;
 }
 
 

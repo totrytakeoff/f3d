@@ -138,9 +138,11 @@ private:
   /**
    * Pick the actor under the mouse and select the matching scene hierarchy node.
    */
-  void PickAndSelect(int x, int y);
+  void PickAndSelect(int x, int y, bool toggleMulti = false);
+  void PickForContextMenu(int x, int y);
 
   int DownPosition[2] = { -1, -1 };
+  int RightDownPosition[2] = { -1, -1 };
 
   /**
    * Temporary up vector to support rolled camera interaction

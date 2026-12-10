@@ -144,6 +144,7 @@ public:
     bool Enabled = false;
     bool PanelVisible = false;
     bool PlaneVisible = true;
+    bool BackfaceColorEnabled = true;
     bool PickToPlace = true;
     bool DragInViewport = false;
     bool Flipped = false;
@@ -185,6 +186,15 @@ public:
    * Update the visual highlight and optionally move the camera to the current selection.
    */
   void UpdateSelection(bool zoom);
+  void SetSelectedOpacity(double opacity);
+  void SetSelectedMaterial(
+    const double color[3], double opacity, double metallic, double roughness);
+  void ResetSelectedMaterial();
+  bool GetSelectedMaterial(
+    double color[3], double& opacity, double& metallic, double& roughness) const;
+
+  void RequestContextMenu();
+  bool ConsumeContextMenuRequest();
 
   /**
    * Measurement mode: two clicks on the model surface display the distance between them.
@@ -936,7 +946,10 @@ private:
   vtkNew<vtkPlaneCollection> ClipPlanes;
   vtkSmartPointer<vtkActor> ClipPlaneActor;
   vtkSmartPointer<vtkActor> ClipBorderActor;
+  vtkSmartPointer<vtkProperty> ClipBackfaceProperty;
+  std::map<vtkActor*, vtkSmartPointer<vtkProperty>> SavedBackfaceProperties;
   void ApplyClipping();
+  void RestoreClipBackfaces();
   void RefreshClipBounds();
   void UpdateClipPlaneVisual(const double u[3], const double v[3]);
 
@@ -945,8 +958,17 @@ private:
     vtkSmartPointer<vtkActor> Actor;
     double Color[3];
   };
+  struct ActorMaterialBackup
+  {
+    double Color[3];
+    double Opacity = 1.0;
+    double Metallic = 0.0;
+    double Roughness = 0.5;
+  };
   std::vector<SelectionEntry> SelectedEntries;
   std::vector<vtkSmartPointer<vtkActor>> SelectionOutlines;
+  std::map<vtkActor*, ActorMaterialBackup> OriginalActorMaterials;
+  bool ContextMenuRequested = false;
 
   struct MeasurementInternals;
   std::shared_ptr<MeasurementInternals> Measurement;

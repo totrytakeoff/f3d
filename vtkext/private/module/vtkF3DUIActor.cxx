@@ -333,9 +333,14 @@ int vtkF3DUIActor::RenderOverlay(vtkViewport* vp)
     }
   }
 
-  // Measurement and clipping panels are independent of the other overlays.
+  // Measurement, clipping, toolbar and context menu overlays.
+  if (!this->MinimalConsoleVisible)
+  {
+    this->RenderToolbar(renWin);
+  }
   this->RenderMeasurement(renWin);
   this->RenderClip(renWin);
+  this->RenderContextMenu(renWin);
 
   if (this->ConsoleBadgeEnabled)
   {

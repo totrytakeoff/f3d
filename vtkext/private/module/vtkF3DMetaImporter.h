@@ -224,12 +224,19 @@ public:
    */
   void SetSelectedNode(int importerIndex, int assemblyNodeId);
   void GetSelectedNode(int& importerIndex, int& assemblyNodeId) const;
+  void ToggleSelectedNode(int importerIndex, int assemblyNodeId);
+  void ClearSelection();
+  bool IsNodeSelected(int importerIndex, int assemblyNodeId) const;
+  const std::vector<std::pair<int, int>>& GetSelectedNodes() const;
 
   /**
-   * Toggle isolation of the selected node subtree.
-   * Return false if no node is selected.
+   * Toggle isolation of the selected node(s) subtree, preserving pre-isolation
+   * per-node visibility so restoring brings back the previous visibility state.
    */
   bool ToggleIsolateSelection();
+  bool IsIsolated() const;
+  bool HideSelectedNodes();
+  void ShowAllNodes();
 
   ///@{
   /**

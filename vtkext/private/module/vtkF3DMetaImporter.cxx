@@ -185,7 +185,9 @@ struct vtkF3DMetaImporter::Internals
 {
   int SelectedImporterIndex = -1;
   int SelectedNodeId = -1;
+  std::vector<std::pair<int, int>> SelectedNodes;
   bool Isolated = false;
+  std::map<std::pair<int, int>, int> PreIsolateVisibility;
   // Actors related vectors
   std::vector<vtkF3DMetaImporter::ColoringStruct> ColoringActorsAndMappers;
   std::vector<vtkF3DMetaImporter::NormalGlyphsStruct> NormalGlyphsActorsAndMappers;
@@ -361,8 +363,18 @@ bool vtkF3DMetaImporter::SetNodeVisibility(int nodeId, bool visible)
 //----------------------------------------------------------------------------
 void vtkF3DMetaImporter::SetSelectedNode(int importerIndex, int assemblyNodeId)
 {
-  this->Pimpl->SelectedImporterIndex = importerIndex;
-  this->Pimpl->SelectedNodeId = assemblyNodeId;
+  this->Pimpl->SelectedNodes.clear();
+  if (importerIndex >= 0 && assemblyNodeId >= 0)
+  {
+    this->Pimpl->SelectedNodes.emplace_back(importerIndex, assemblyNodeId);
+    this->Pimpl->SelectedImporterIndex = importerIndex;
+    this->Pimpl->SelectedNodeId = assemblyNodeId;
+  }
+  else
+  {
+    this->Pimpl->SelectedImporterIndex = -1;
+    this->Pimpl->SelectedNodeId = -1;
+  }
 }
 
 //----------------------------------------------------------------------------
@@ -373,32 +385,169 @@ void vtkF3DMetaImporter::GetSelectedNode(int& importerIndex, int& assemblyNodeId
 }
 
 //----------------------------------------------------------------------------
+void vtkF3DMetaImporter::ToggleSelectedNode(int importerIndex, int assemblyNodeId)
+{
+  if (importerIndex < 0 || assemblyNodeId < 0)
+  {
+    return;
+  }
+  auto& nodes = this->Pimpl->SelectedNodes;
+  const std::pair<int, int> key(importerIndex, assemblyNodeId);
+  auto it = std::find(nodes.begin(), nodes.end(), key);
+  if (it != nodes.end())
+  {
+    nodes.erase(it);
+  }
+  else
+  {
+    nodes.push_back(key);
+  }
+
+  if (nodes.empty())
+  {
+    this->Pimpl->SelectedImporterIndex = -1;
+    this->Pimpl->SelectedNodeId = -1;
+  }
+  else
+  {
+    this->Pimpl->SelectedImporterIndex = nodes.back().first;
+    this->Pimpl->SelectedNodeId = nodes.back().second;
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DMetaImporter::ClearSelection()
+{
+  this->Pimpl->SelectedNodes.clear();
+  this->Pimpl->SelectedImporterIndex = -1;
+  this->Pimpl->SelectedNodeId = -1;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DMetaImporter::IsNodeSelected(int importerIndex, int assemblyNodeId) const
+{
+  const std::pair<int, int> key(importerIndex, assemblyNodeId);
+  return std::find(this->Pimpl->SelectedNodes.begin(), this->Pimpl->SelectedNodes.end(), key) !=
+    this->Pimpl->SelectedNodes.end();
+}
+
+//----------------------------------------------------------------------------
+const std::vector<std::pair<int, int>>& vtkF3DMetaImporter::GetSelectedNodes() const
+{
+  return this->Pimpl->SelectedNodes;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DMetaImporter::IsIsolated() const
+{
+  return this->Pimpl->Isolated;
+}
+
+//----------------------------------------------------------------------------
 bool vtkF3DMetaImporter::ToggleIsolateSelection()
 {
-  if (this->Pimpl->SelectedImporterIndex < 0 || this->Pimpl->SelectedNodeId < 0 ||
-    this->Pimpl->SelectedImporterIndex >= static_cast<int>(this->Pimpl->Importers.size()))
+  if (this->Pimpl->Isolated)
+  {
+    // Restore exact per-node visibility saved before isolation
+    for (int impIdx = 0; impIdx < static_cast<int>(this->Pimpl->Importers.size()); ++impIdx)
+    {
+      auto& info = this->Pimpl->Importers[impIdx];
+      vtkDataAssembly* assembly = info.DataAssembly;
+      vtkActorCollection* actors = info.Importer->GetImportedActors();
+      if (!assembly)
+      {
+        continue;
+      }
+      for (int nodeId : assembly->GetChildNodes(assembly->GetRootNode(), true))
+      {
+        auto it = this->Pimpl->PreIsolateVisibility.find({ impIdx, nodeId });
+        const int vis = (it != this->Pimpl->PreIsolateVisibility.end()) ? it->second : 1;
+        assembly->SetAttribute(nodeId, "f3d_visible", vis);
+        const int flatActorId = assembly->GetAttributeOrDefault(nodeId, "flat_actor_id", -1);
+        if (flatActorId >= 0 && actors && flatActorId < actors->GetNumberOfItems())
+        {
+          if (vtkActor* actor = vtkActor::SafeDownCast(actors->GetItemAsObject(flatActorId)))
+          {
+            actor->SetVisibility(vis != 0);
+          }
+        }
+      }
+      auto rootIt = this->Pimpl->PreIsolateVisibility.find({ impIdx, assembly->GetRootNode() });
+      assembly->SetAttribute(assembly->GetRootNode(), "f3d_visible",
+        (rootIt != this->Pimpl->PreIsolateVisibility.end()) ? rootIt->second : 1);
+    }
+    this->Pimpl->PreIsolateVisibility.clear();
+    this->Pimpl->Isolated = false;
+    return true;
+  }
+
+  if (this->Pimpl->SelectedNodes.empty())
   {
     return false;
   }
 
-  const bool isolate = !this->Pimpl->Isolated;
+  // Save current per-node visibility before isolating
+  this->Pimpl->PreIsolateVisibility.clear();
+  for (int impIdx = 0; impIdx < static_cast<int>(this->Pimpl->Importers.size()); ++impIdx)
+  {
+    auto& info = this->Pimpl->Importers[impIdx];
+    vtkDataAssembly* assembly = info.DataAssembly;
+    if (!assembly)
+    {
+      continue;
+    }
+    const int root = assembly->GetRootNode();
+    this->Pimpl->PreIsolateVisibility[{ impIdx, root }] =
+      assembly->GetAttributeOrDefault(root, "f3d_visible", 1);
+    for (int nodeId : assembly->GetChildNodes(root, true))
+    {
+      this->Pimpl->PreIsolateVisibility[{ impIdx, nodeId }] =
+        assembly->GetAttributeOrDefault(nodeId, "f3d_visible", 1);
+    }
+    ::SetSubtreeVisibility(assembly, root, info.Importer->GetImportedActors(), false);
+  }
 
+  for (const auto& [impIdx, nodeId] : this->Pimpl->SelectedNodes)
+  {
+    if (impIdx >= 0 && impIdx < static_cast<int>(this->Pimpl->Importers.size()) && nodeId >= 0)
+    {
+      const vtkF3DMetaImporter::ImporterInfo& info = this->Pimpl->Importers[impIdx];
+      ::SetSubtreeVisibility(info.DataAssembly, nodeId, info.Importer->GetImportedActors(), true);
+    }
+  }
+
+  this->Pimpl->Isolated = true;
+  return true;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DMetaImporter::HideSelectedNodes()
+{
+  if (this->Pimpl->SelectedNodes.empty())
+  {
+    return false;
+  }
+  for (const auto& [impIdx, nodeId] : this->Pimpl->SelectedNodes)
+  {
+    if (impIdx >= 0 && impIdx < static_cast<int>(this->Pimpl->Importers.size()) && nodeId >= 0)
+    {
+      const vtkF3DMetaImporter::ImporterInfo& info = this->Pimpl->Importers[impIdx];
+      ::SetSubtreeVisibility(info.DataAssembly, nodeId, info.Importer->GetImportedActors(), false);
+    }
+  }
+  return true;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DMetaImporter::ShowAllNodes()
+{
+  this->Pimpl->PreIsolateVisibility.clear();
+  this->Pimpl->Isolated = false;
   for (auto& info : this->Pimpl->Importers)
   {
-    ::SetSubtreeVisibility(info.DataAssembly, info.DataAssembly->GetRootNode(),
-      info.Importer->GetImportedActors(), !isolate);
-  }
-
-  if (isolate)
-  {
-    const vtkF3DMetaImporter::ImporterInfo& info =
-      this->Pimpl->Importers[this->Pimpl->SelectedImporterIndex];
     ::SetSubtreeVisibility(
-      info.DataAssembly, this->Pimpl->SelectedNodeId, info.Importer->GetImportedActors(), true);
+      info.DataAssembly, info.DataAssembly->GetRootNode(), info.Importer->GetImportedActors(), true);
   }
-
-  this->Pimpl->Isolated = isolate;
-  return true;
 }
 
 void vtkF3DMetaImporter::SetAssemblyNodeVisibility(

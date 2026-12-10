@@ -48,7 +48,7 @@ void vtkF3DInteractorStyle::OnLeftButtonDown()
 
 //------------------------------------------------------------------------------
 //------------------------------------------------------------------------------
-void vtkF3DInteractorStyle::PickAndSelect(int x, int y)
+void vtkF3DInteractorStyle::PickAndSelect(int x, int y, bool toggleMulti)
 {
   vtkF3DRenderer* renderer = vtkF3DRenderer::SafeDownCast(this->CurrentRenderer);
   if (!renderer)
@@ -88,9 +88,12 @@ void vtkF3DInteractorStyle::PickAndSelect(int x, int y)
 
   if (!pickedActor)
   {
-    importer->SetSelectedNode(-1, -1);
-    renderer->UpdateSelection(false);
-    this->Interactor->Render();
+    if (!toggleMulti)
+    {
+      importer->ClearSelection();
+      renderer->UpdateSelection(false);
+      this->Interactor->Render();
+    }
     return;
   }
 
@@ -146,24 +149,110 @@ void vtkF3DInteractorStyle::PickAndSelect(int x, int y)
         rowNodeId = parent;
       }
 
-      importer->SetSelectedNode(i, rowNodeId);
-      renderer->UpdateSelection(true);
+      if (toggleMulti)
+      {
+        importer->ToggleSelectedNode(i, rowNodeId);
+        renderer->UpdateSelection(false);
+      }
+      else
+      {
+        importer->SetSelectedNode(i, rowNodeId);
+        renderer->UpdateSelection(true);
+      }
       this->Interactor->Render();
       return;
     }
   }
 }
 
+//------------------------------------------------------------------------------
+void vtkF3DInteractorStyle::PickForContextMenu(int x, int y)
+{
+  vtkF3DRenderer* renderer = vtkF3DRenderer::SafeDownCast(this->CurrentRenderer);
+  if (!renderer)
+  {
+    return;
+  }
+
+  vtkF3DMetaImporter* importer = renderer->GetMetaImporter();
+  if (!importer)
+  {
+    return;
+  }
+
+  vtkNew<vtkCellPicker> picker;
+  picker->SetTolerance(0.005);
+  picker->Pick(x, y, 0, this->CurrentRenderer);
+  vtkActor* pickedActor = picker->GetActor();
+
+  if (pickedActor)
+  {
+    vtkActor* modelActor = pickedActor;
+    for (const auto& coloring : importer->GetColoringActorsAndMappers())
+    {
+      if (coloring.Actor == pickedActor)
+      {
+        modelActor = coloring.OriginalActor;
+        break;
+      }
+    }
+
+    for (int i = 0; i < importer->GetImporterInfoCount(); ++i)
+    {
+      const vtkF3DMetaImporter::ImporterInfo& info = importer->GetImporterInfo(i);
+      vtkActorCollection* actors = info.Importer->GetImportedActors();
+      if (!actors)
+      {
+        continue;
+      }
+      const int flatActorId = actors->IsItemPresent(modelActor) - 1;
+      if (flatActorId < 0)
+      {
+        continue;
+      }
+      vtkDataAssembly* assembly = info.DataAssembly;
+      for (int nodeId : assembly->GetChildNodes(assembly->GetRootNode(), true))
+      {
+        if (assembly->GetAttributeOrDefault(nodeId, "flat_actor_id", -1) != flatActorId)
+        {
+          continue;
+        }
+        int rowNodeId = nodeId;
+        while (true)
+        {
+          const int parent = assembly->GetParent(rowNodeId);
+          if (parent <= 0 || assembly->GetNumberOfChildren(parent) != 1 ||
+            !assembly->HasAttribute(parent, "label"))
+          {
+            break;
+          }
+          rowNodeId = parent;
+        }
+        if (!importer->IsNodeSelected(i, rowNodeId))
+        {
+          importer->SetSelectedNode(i, rowNodeId);
+          renderer->UpdateSelection(false);
+        }
+        break;
+      }
+      break;
+    }
+  }
+
+  renderer->RequestContextMenu();
+  this->Interactor->Render();
+}
+
 void vtkF3DInteractorStyle::OnLeftButtonUp()
 {
-  if (this->State == VTKIS_ROTATE)
+  if (this->State == VTKIS_ROTATE || this->State == VTKIS_SPIN)
   {
     const int* pos = this->Interactor->GetEventPosition();
     const int dx = pos[0] - this->DownPosition[0];
     const int dy = pos[1] - this->DownPosition[1];
     if (this->DownPosition[0] >= 0 && dx * dx + dy * dy <= 25)
     {
-      this->PickAndSelect(pos[0], pos[1]);
+      this->PickAndSelect(pos[0], pos[1], this->Interactor->GetControlKey() != 0);
     }
   }
 
@@ -207,6 +296,9 @@ void vtkF3DInteractorStyle::OnMiddleButtonUp()
 //------------------------------------------------------------------------------
 void vtkF3DInteractorStyle::OnRightButtonDown()
 {
+  this->RightDownPosition[0] = this->Interactor->GetEventPosition()[0];
+  this->RightDownPosition[1] = this->Interactor->GetEventPosition()[1];
+
   this->FindPokedRenderer(
     this->Interactor->GetEventPosition()[0], this->Interactor->GetEventPosition()[1]);
   assert(this->CurrentRenderer != nullptr);
@@ -224,6 +316,19 @@ void vtkF3DInteractorStyle::OnRightButtonDown()
 //------------------------------------------------------------------------------
 void vtkF3DInteractorStyle::OnRightButtonUp()
 {
+  if (this->State == VTKIS_DOLLY)
+  {
+    const int* pos = this->Interactor->GetEventPosition();
+    const int dx = pos[0] - this->RightDownPosition[0];
+    const int dy = pos[1] - this->RightDownPosition[1];
+    if (this->RightDownPosition[0] >= 0 && dx * dx + dy * dy <= 25)
+    {
+      this->EndDolly();
+      this->PickForContextMenu(pos[0], pos[1]);
+      return;
+    }
+  }
+
   switch (this->State)
   {
     case VTKIS_ENV_ROTATE:

@@ -331,6 +331,20 @@ protected:
   }
 
   /**
+   * Render the compact top toolbar
+   */
+  virtual void RenderToolbar(vtkOpenGLRenderWindow*)
+  {
+  }
+
+  /**
+   * Render the viewport/tree right-click context menu
+   */
+  virtual void RenderContextMenu(vtkOpenGLRenderWindow*)
+  {
+  }
+
+  /**
    * Render the filename UI widget
    */
   virtual void RenderFileName()

@@ -174,16 +174,21 @@ protected:
     int selectedImporter = -1;
     int selectedNode = -1;
     this->MetaImporter->GetSelectedNode(selectedImporter, selectedNode);
-    const bool sameImporter = (this->ImporterId == selectedImporter && selectedNode >= 0);
-    bool selected = (sameImporter && selectedNode == nodeid);
+    bool selected = this->MetaImporter->IsNodeSelected(this->ImporterId, nodeid);
     bool selectedThroughCollapsedRow = false;
-    if (!selected && sameImporter && !this->CurrentNodeOpened &&
-      this->IsAncestorOf(nodeid, selectedNode))
+    if (!selected && !this->CurrentNodeOpened)
     {
-      // The selected node is hidden below a collapsed row: highlight the row
-      // that stands for it so a pick in the 3D view still shows up in the tree.
-      selected = true;
-      selectedThroughCollapsedRow = true;
+      for (const auto& [selImp, selNode] : this->MetaImporter->GetSelectedNodes())
+      {
+        if (selImp == this->ImporterId && selNode >= 0 && this->IsAncestorOf(nodeid, selNode))
+        {
+          // A selected node is hidden below a collapsed row: highlight the row
+          // that stands for it so a pick in the 3D view still shows up in the tree.
+          selected = true;
+          selectedThroughCollapsedRow = true;
+          break;
+        }
+      }
     }
 
     ImGui::PushID(uuid);
@@ -211,17 +216,25 @@ protected:
       {
         *this->SelectionFromTree = true;
       }
-      this->MetaImporter->SetSelectedNode(this->ImporterId, nodeid);
+      const bool ctrlHeld = ImGui::GetIO().KeyCtrl;
+      if (ctrlHeld)
+      {
+        this->MetaImporter->ToggleSelectedNode(this->ImporterId, nodeid);
+      }
+      else
+      {
+        this->MetaImporter->SetSelectedNode(this->ImporterId, nodeid);
+      }
 
       vtkF3DRenderer* renderer =
         vtkF3DRenderer::SafeDownCast(this->RenderWindow->GetRenderers()->GetFirstRenderer());
       if (renderer)
       {
-        renderer->UpdateSelection(true);
+        renderer->UpdateSelection(!ctrlHeld);
       }
 
-      // double-click isolates the selected subtree, double-click again restores everything
-      if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+      // double-click isolates the selected subtree, double-click again restores pre-isolate state
+      if (!ctrlHeld && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
       {
         this->MetaImporter->ToggleIsolateSelection();
         this->RenderWindow->GetInteractor()->InvokeEvent(
@@ -229,10 +242,25 @@ protected:
       }
     }
 
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+    {
+      if (!this->MetaImporter->IsNodeSelected(this->ImporterId, nodeid))
+      {
+        this->MetaImporter->SetSelectedNode(this->ImporterId, nodeid);
+      }
+      vtkF3DRenderer* renderer =
+        vtkF3DRenderer::SafeDownCast(this->RenderWindow->GetRenderers()->GetFirstRenderer());
+      if (renderer)
+      {
+        renderer->UpdateSelection(false);
+        renderer->RequestContextMenu();
+      }
+    }
+
     if (ImGui::IsItemHovered())
     {
       ImGui::SetTooltip(
-        "单击：选中并定位\n双击：单独显示／恢复全部\n复选框：显示／隐藏该零件及子件");
+        "单击：选中并定位\nCtrl+单击：多选零件\n双击：孤立显示／恢复隔离前\n右键：零件操作菜单\n复选框：显示／隐藏该零件及子件");
     }
 
     if (this->ImporterId == this->ScrollImporterId &&
@@ -1197,6 +1225,16 @@ void vtkF3DImguiActor::RenderClip(vtkOpenGLRenderWindow* renWin)
       ren->SetClipPlaneVisible(planeVisible);
       changed = true;
     }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("内壁着色", &state.BackfaceColorEnabled))
+    {
+      ren->UpdateClipping();
+      changed = true;
+    }
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("为剖切露出的实体内壁赋予深色，便于区分截面内外");
+    }
 
     if (ImGui::Checkbox("点击模型定位剖面", &state.PickToPlace))
     {
@@ -1328,6 +1366,254 @@ void vtkF3DImguiActor::RenderClip(vtkOpenGLRenderWindow* renWin)
   if (changed && renWin->GetInteractor())
   {
     renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DImguiActor::RenderToolbar(vtkOpenGLRenderWindow* renWin)
+{
+  auto* ren = vtkF3DRenderer::SafeDownCast(renWin->GetRenderers()->GetFirstRenderer());
+  if (!ren || !renWin->GetInteractor())
+  {
+    return;
+  }
+  const auto* viewport = ImGui::GetMainViewport();
+  if (viewport->WorkSize.x < 520.0f)
+  {
+    return;
+  }
+
+  auto triggerCmd = [](const char* cmd)
+  {
+    vtkOutputWindow::GetInstance()->InvokeEvent(
+      vtkF3DUserEvents::TriggerEvent, const_cast<char*>(cmd));
+  };
+
+  ImGui::SetNextWindowPos(
+    ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + 8.0f),
+    ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+  ImGui::SetNextWindowBgAlpha(0.78f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(5.0f, 4.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
+
+  const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoFocusOnAppearing;
+
+  if (ImGui::Begin("##TopToolbar", nullptr, flags))
+  {
+    auto toggleBtn = [](const char* label, bool active)
+    {
+      if (active)
+      {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.48f, 0.80f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.56f, 0.88f, 1.0f));
+      }
+      const bool clicked = ImGui::SmallButton(label);
+      if (active)
+      {
+        ImGui::PopStyleColor(2);
+      }
+      return clicked;
+    };
+
+    if (toggleBtn("装配树", this->SceneHierarchyVisible))
+    {
+      triggerCmd("toggle ui.scene_hierarchy.enable");
+    }
+    ImGui::SameLine();
+    if (toggleBtn("剖面", ren->GetClipEnabled()))
+    {
+      ren->ToggleClipping();
+      renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+    }
+    ImGui::SameLine();
+    if (toggleBtn("测量", ren->GetMeasurement().PanelVisible))
+    {
+      triggerCmd("measure");
+    }
+
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("边线"))
+    {
+      triggerCmd("toggle render.show_edges");
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("全部显示"))
+    {
+      if (vtkF3DMetaImporter* importer = ren->GetMetaImporter())
+      {
+        importer->ShowAllNodes();
+        renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::SceneHierarchyChangedEvent, nullptr);
+      }
+    }
+
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("前"))
+    {
+      triggerCmd("set_camera front");
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("右"))
+    {
+      triggerCmd("set_camera right");
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("俯"))
+    {
+      triggerCmd("set_camera top");
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("等轴"))
+    {
+      triggerCmd("set_camera isometric");
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("复位"))
+    {
+      triggerCmd("reset_camera");
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("正交"))
+    {
+      triggerCmd("toggle scene.camera.orthographic");
+    }
+  }
+  ImGui::End();
+  ImGui::PopStyleVar(3);
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DImguiActor::RenderContextMenu(vtkOpenGLRenderWindow* renWin)
+{
+  auto* ren = vtkF3DRenderer::SafeDownCast(renWin->GetRenderers()->GetFirstRenderer());
+  if (!ren || !renWin->GetInteractor())
+  {
+    return;
+  }
+  vtkF3DMetaImporter* importer = ren->GetMetaImporter();
+  if (!importer)
+  {
+    return;
+  }
+
+  if (ren->ConsumeContextMenuRequest())
+  {
+    ImGui::OpenPopup("PartContextMenu");
+  }
+
+  if (ImGui::BeginPopup("PartContextMenu"))
+  {
+    const auto& selected = importer->GetSelectedNodes();
+    if (!selected.empty())
+    {
+      if (selected.size() == 1)
+      {
+        const auto [impIdx, nodeId] = selected[0];
+        if (impIdx >= 0 && impIdx < importer->GetImporterInfoCount())
+        {
+          const auto& info = importer->GetImporterInfo(impIdx);
+          const std::string label =
+            F3DLocalization::ModelLabel(vtkF3DMetaImporter::GetNodeLabel(info.DataAssembly, nodeId));
+          ImGui::TextDisabled("%s", label.c_str());
+        }
+      }
+      else
+      {
+        ImGui::TextDisabled("已选 %zu 个零件", selected.size());
+      }
+      ImGui::Separator();
+
+      if (ImGui::MenuItem("隐藏"))
+      {
+        importer->HideSelectedNodes();
+        renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::SceneHierarchyChangedEvent, nullptr);
+      }
+
+      const char* isolateLabel = importer->IsIsolated() ? "恢复隔离前显示" : "孤立显示";
+      if (ImGui::MenuItem(isolateLabel))
+      {
+        importer->ToggleIsolateSelection();
+        renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::SceneHierarchyChangedEvent, nullptr);
+      }
+
+      if (ImGui::MenuItem("特写聚焦"))
+      {
+        ren->UpdateSelection(true);
+        renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+      }
+
+      double curColor[3] = { 0.8, 0.8, 0.8 };
+      double curOpacity = 1.0;
+      double curMetallic = 0.0;
+      double curRoughness = 0.5;
+      const bool hasMat = ren->GetSelectedMaterial(curColor, curOpacity, curMetallic, curRoughness);
+      if (hasMat)
+      {
+        const char* transLabel = curOpacity < 0.9 ? "恢复不透明" : "设为半透明 (30%)";
+        if (ImGui::MenuItem(transLabel))
+        {
+          ren->SetSelectedOpacity(curOpacity < 0.9 ? 1.0 : 0.3);
+          renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+        }
+
+        if (ImGui::BeginMenu("修改颜色与材质"))
+        {
+          float col[3] = { static_cast<float>(curColor[0]), static_cast<float>(curColor[1]),
+            static_cast<float>(curColor[2]) };
+          float op = static_cast<float>(curOpacity);
+          float met = static_cast<float>(curMetallic);
+          float rough = static_cast<float>(curRoughness);
+          bool matChanged = false;
+
+          matChanged |= ImGui::ColorEdit3("颜色", col);
+          matChanged |= ImGui::SliderFloat("不透明度", &op, 0.05f, 1.0f, "%.2f");
+          matChanged |= ImGui::SliderFloat("金属度", &met, 0.0f, 1.0f, "%.2f");
+          matChanged |= ImGui::SliderFloat("粗糙度", &rough, 0.04f, 1.0f, "%.2f");
+
+          if (matChanged)
+          {
+            const double newCol[3] = { col[0], col[1], col[2] };
+            ren->SetSelectedMaterial(newCol, op, met, rough);
+            renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+          }
+
+          ImGui::Separator();
+          if (ImGui::Button("恢复原始材质"))
+          {
+            ren->ResetSelectedMaterial();
+            renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+          }
+          ImGui::EndMenu();
+        }
+      }
+
+      if (ImGui::MenuItem("取消选择"))
+      {
+        importer->ClearSelection();
+        ren->UpdateSelection(false);
+        renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+      }
+
+      ImGui::Separator();
+    }
+
+    if (ImGui::MenuItem("显示全部零件"))
+    {
+      importer->ShowAllNodes();
+      renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::SceneHierarchyChangedEvent, nullptr);
+    }
+    if (ImGui::MenuItem("恢复初始视角"))
+    {
+      vtkOutputWindow::GetInstance()->InvokeEvent(
+        vtkF3DUserEvents::TriggerEvent, const_cast<char*>("reset_camera"));
+    }
+
+    ImGui::EndPopup();
   }
 }
 

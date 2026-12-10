@@ -133,7 +133,7 @@ def add_shape(name, shape, placement, out, material=None):
     try:
         verts, facets = shape.tessellate(deflection)
     except Exception as error:
-        raise RuntimeError("Could not tessellate " + name) from error
+        raise RuntimeError("无法生成显示三角面：" + name) from error
     idx = triangulate(facets, lambda f: f)
     if not idx:
         return
@@ -162,7 +162,7 @@ def main():
 
     parts = [p for p in parts if p.points and p.idx]
     if not parts:
-        sys.stderr.write("sw_to_gltf: no geometry in %s\n" % src)
+        sys.stderr.write("sw_to_gltf：模型中没有可导出的几何：%s\n" % src)
         return 1
 
     bin_parts, views, accessors, meshes, nodes = [], [], [], [], []
@@ -226,7 +226,7 @@ def main():
     if catalog:
         write_report(catalog, target.with_suffix(".appearance.json"))
         sys.stderr.write("sw_appearance: " + json.dumps(dict(catalog.stats)) + "\n")
-    sys.stderr.write("sw_to_gltf: %d parts, %d triangles, %.1f MB\n"
+    sys.stderr.write("sw_to_gltf：%d 个显示实体，%d 个三角面，%.1f MB\n"
                      % (len(nodes), total // 3, len(blob) / 1e6))
     return 0
 

@@ -1,4 +1,5 @@
 #include "vtkF3DUIActor.h"
+#include "F3DLocalization.h"
 
 #include "vtkF3DRenderer.h"
 
@@ -8,6 +9,7 @@
 #include <vtkViewport.h>
 
 #include <algorithm>
+#include <sstream>
 
 vtkObjectFactoryNewMacro(vtkF3DUIActor);
 
@@ -75,7 +77,28 @@ void vtkF3DUIActor::SetMetaDataVisibility(bool show)
 //----------------------------------------------------------------------------
 void vtkF3DUIActor::SetMetaData(const std::string& metadata)
 {
-  this->MetaData = metadata;
+  this->MetaData.clear();
+  std::istringstream lines(metadata);
+  std::string line;
+  while (std::getline(lines, line))
+  {
+    for (const auto& [source, target] : { std::pair{ "Number of files: ", "文件数：" },
+           std::pair{ "Number of actors: ", "显示对象数：" },
+           std::pair{ "Number of points: ", "顶点数：" },
+           std::pair{ "Number of cells: ", "网格单元数：" } })
+    {
+      if (line.starts_with(source))
+      {
+        line.replace(0, std::string(source).size(), target);
+        break;
+      }
+    }
+    if (!this->MetaData.empty())
+    {
+      this->MetaData += '\n';
+    }
+    this->MetaData += line;
+  }
 }
 
 //----------------------------------------------------------------------------
@@ -112,6 +135,14 @@ void vtkF3DUIActor::SetConsoleBadgeEnabled(bool enabled)
 void vtkF3DUIActor::SetCheatSheet(const std::vector<CheatSheetGroup>& cheatsheet)
 {
   this->CheatSheet = cheatsheet;
+  for (auto& [group, entries] : this->CheatSheet)
+  {
+    group = F3DLocalization::Chinese(group);
+    for (auto& entry : entries)
+    {
+      std::get<1>(entry) = F3DLocalization::Chinese(std::get<1>(entry));
+    }
+  }
 }
 
 //----------------------------------------------------------------------------
@@ -345,16 +376,18 @@ int vtkF3DUIActor::RenderOverlay(vtkViewport* vp)
 void vtkF3DUIActor::AddNotification(const std::string& desc, const std::string& value,
   const std::string& bind, double startTime, double duration)
 {
+  const std::string label = F3DLocalization::Chinese(desc);
+  const std::string displayValue = F3DLocalization::Chinese(value);
   if (!this->Notifications.empty())
   {
     Notification& last = this->Notifications.front();
-    if (last.desc == desc && last.value != value)
+    if (last.desc == label && last.value != displayValue)
     {
-      last.value = value;
+      last.value = displayValue;
       last.stopTime = startTime + duration;
       return;
     }
   }
   this->Notifications.emplace_front(
-    Notification{ desc, value, bind, startTime, startTime + duration });
+    Notification{ label, displayValue, bind, startTime, startTime + duration });
 }

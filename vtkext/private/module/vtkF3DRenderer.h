@@ -11,6 +11,8 @@
 #ifndef vtkF3DRenderer_h
 #define vtkF3DRenderer_h
 
+#include "F3DMeasurementTools.h"
+
 #include "F3DStyle.h"
 
 #include "vtkF3DFrameCapture.h"
@@ -165,6 +167,14 @@ public:
   int GetMeasurePointCount() const;
   double GetMeasureDistance() const;
   void GetMeasurePoint(int index, double point[3]) const;
+  F3DMeasurementTools::Session& GetMeasurement();
+  void SetMeasureMode(F3DMeasurementTools::Mode mode);
+  void AddMeasureSample(const F3DMeasurementTools::Sample& sample);
+  void UndoMeasurement();
+  void NewMeasurement();
+  void RestoreMeasurement(std::size_t index);
+  bool PickMeasurement(int x, int y);
+  void ResetMeasurement();
   ///@}
 
   using vtkOpenGLRenderer::SetBackground;
@@ -911,10 +921,8 @@ private:
   std::vector<SelectionEntry> SelectedEntries;
   std::vector<vtkSmartPointer<vtkActor>> SelectionOutlines;
 
-  bool Measuring = false;
-  std::vector<std::array<double, 3>> MeasurePoints;
-  std::vector<vtkSmartPointer<vtkActor>> MeasureActors;
-  void ClearMeasurementActors();
+  struct MeasurementInternals;
+  std::shared_ptr<MeasurementInternals> Measurement;
   void ClearSelectionHighlight();
   void ZoomToActors(const std::vector<vtkActor*>& actors);
   bool TimerVisible = false;

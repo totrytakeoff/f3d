@@ -1,0 +1,501 @@
+#include "vtkF3DRenderer.h"
+
+#include "F3DLocalization.h"
+#include "vtkF3DMetaImporter.h"
+
+#include <vtkActorCollection.h>
+#include <vtkCell.h>
+#include <vtkCellPicker.h>
+#include <vtkCleanPolyData.h>
+#include <vtkDataAssembly.h>
+#include <vtkFeatureEdges.h>
+#include <vtkGLTFImporter.h>
+#include <vtkIdList.h>
+#include <vtkMatrix4x4.h>
+#include <vtkNew.h>
+#include <vtkPoints.h>
+#include <vtkPolyData.h>
+#include <vtkPolyDataMapper.h>
+#include <vtkProperty.h>
+#include <vtkStaticCellLocator.h>
+#include <vtkStripper.h>
+#include <vtkWeakPointer.h>
+
+#include <algorithm>
+#include <fstream>
+#include <map>
+#include <set>
+
+using namespace F3DMeasurementTools;
+
+namespace
+{
+Vec TransformMeasurementPoint(vtkActor* actor, const double p[3])
+{
+  const double local[4] = { p[0], p[1], p[2], 1 };
+  double world[4];
+  actor->GetMatrix()->MultiplyPoint(local, world);
+  return { world[0] / world[3], world[1] / world[3], world[2] / world[3] };
+}
+Vec ProjectMeasurementPoint(vtkF3DRenderer* ren, const Vec& p)
+{
+  ren->SetWorldPoint(p[0], p[1], p[2], 1);
+  ren->WorldToDisplay();
+  const double* d = ren->GetDisplayPoint();
+  return { d[0], d[1], d[2] };
+}
+std::string ActorName(vtkF3DMetaImporter* importer, vtkActor* actor)
+{
+  vtkActor* original = actor;
+  for (const auto& item : importer->GetColoringActorsAndMappers())
+  {
+    if (item.Actor == actor)
+    {
+      original = item.OriginalActor;
+      break;
+    }
+  }
+  for (int i = 0; i < importer->GetImporterInfoCount(); ++i)
+  {
+    const auto& info = importer->GetImporterInfo(i);
+    auto* actors = info.Importer->GetImportedActors();
+    const int id = actors ? actors->IsItemPresent(original) - 1 : -1;
+    if (id < 0)
+    {
+      continue;
+    }
+    for (int node : info.DataAssembly->GetChildNodes(0, true))
+    {
+      if (info.DataAssembly->GetAttributeOrDefault(node, "flat_actor_id", -1) != id)
+      {
+        continue;
+      }
+      while (true)
+      {
+        const int parent = info.DataAssembly->GetParent(node);
+        if (parent <= 0 || info.DataAssembly->GetNumberOfChildren(parent) != 1 ||
+          !info.DataAssembly->HasAttribute(parent, "label"))
+        {
+          break;
+        }
+        node = parent;
+      }
+      return F3DLocalization::ModelLabel(vtkF3DMetaImporter::GetNodeLabel(info.DataAssembly, node));
+    }
+    return info.Name;
+  }
+  return "几何对象";
+}
+}
+
+struct vtkF3DRenderer::MeasurementInternals
+{
+  Session State;
+  bool UnitInitialized = false;
+  vtkNew<vtkCellPicker> Picker;
+  std::map<vtkDataSet*, vtkSmartPointer<vtkStaticCellLocator>> Locators;
+  std::array<vtkWeakPointer<vtkActor>, 2> GapActors;
+  struct Geometry
+  {
+    vtkWeakPointer<vtkPolyData> Data;
+    vtkMTimeType DataTime = 0;
+    std::array<double, 16> Matrix{};
+    std::shared_ptr<Mesh> Surface;
+    bool RingsBuilt = false;
+    std::vector<Circle> Rings;
+  };
+  std::map<vtkActor*, Geometry> Geometries;
+
+  Geometry* GetGeometry(vtkActor* actor, bool needSurface)
+  {
+    auto* mapper = vtkPolyDataMapper::SafeDownCast(actor->GetMapper());
+    auto* data = mapper ? mapper->GetInput() : nullptr;
+    if (!data)
+    {
+      return nullptr;
+    }
+    std::array<double, 16> matrix;
+    for (int i = 0; i < 4; ++i)
+    {
+      for (int j = 0; j < 4; ++j)
+      {
+        matrix[4 * i + j] = actor->GetMatrix()->GetElement(i, j);
+      }
+    }
+    auto& cached = Geometries[actor];
+    if (cached.Data != data || cached.DataTime != data->GetMTime() || cached.Matrix != matrix)
+    {
+      cached = {};
+      cached.Data = data;
+      cached.DataTime = data->GetMTime();
+      cached.Matrix = matrix;
+    }
+    if (needSurface && !cached.Surface)
+    {
+      std::vector<Triangle> triangles;
+      vtkNew<vtkIdList> ids;
+      vtkNew<vtkPoints> vertices;
+      for (vtkIdType id = 0; id < data->GetNumberOfCells(); ++id)
+      {
+        vtkCell* cell = data->GetCell(id);
+        if (cell->GetCellDimension() != 2)
+        {
+          continue;
+        }
+        if (cell->GetNumberOfPoints() == 3)
+        {
+          Triangle triangle;
+          for (int k = 0; k < 3; ++k)
+          {
+            triangle[k] = TransformMeasurementPoint(actor, cell->GetPoints()->GetPoint(k));
+          }
+          triangles.push_back(triangle);
+        }
+        else if (cell->Triangulate(0, ids, vertices))
+        {
+          for (vtkIdType k = 0; k + 2 < vertices->GetNumberOfPoints(); k += 3)
+          {
+            triangles.push_back({ TransformMeasurementPoint(actor, vertices->GetPoint(k)),
+              TransformMeasurementPoint(actor, vertices->GetPoint(k + 1)),
+              TransformMeasurementPoint(actor, vertices->GetPoint(k + 2)) });
+          }
+        }
+      }
+      cached.Surface = std::make_shared<Mesh>(std::move(triangles));
+    }
+    return &cached;
+  }
+
+  void FindRings(vtkActor* actor, Geometry& geometry)
+  {
+    if (geometry.RingsBuilt)
+    {
+      return;
+    }
+    geometry.RingsBuilt = true;
+    vtkNew<vtkCleanPolyData> clean;
+    clean->SetInputData(geometry.Data);
+    clean->ToleranceIsAbsoluteOn();
+    clean->SetAbsoluteTolerance(0);
+    vtkNew<vtkFeatureEdges> edges;
+    edges->SetInputConnection(clean->GetOutputPort());
+    edges->BoundaryEdgesOn();
+    edges->FeatureEdgesOn();
+    edges->ManifoldEdgesOff();
+    edges->NonManifoldEdgesOff();
+    edges->SetFeatureAngle(35);
+    vtkNew<vtkStripper> strips;
+    strips->SetInputConnection(edges->GetOutputPort());
+    strips->JoinContiguousSegmentsOn();
+    strips->SetMaximumLength(100000);
+    strips->Update();
+    vtkPolyData* lines = strips->GetOutput();
+    for (vtkIdType i = 0; i < lines->GetNumberOfCells(); ++i)
+    {
+      vtkCell* cell = lines->GetCell(i);
+      if (cell->GetNumberOfPoints() < 9)
+      {
+        continue;
+      }
+      std::vector<Vec> points;
+      for (vtkIdType j = 0; j < cell->GetNumberOfPoints(); ++j)
+      {
+        points.push_back(TransformMeasurementPoint(actor, cell->GetPoints()->GetPoint(j)));
+      }
+      if (Norm(Sub(points.front(), points.back())) > 1e-8)
+      {
+        continue;
+      }
+      points.pop_back();
+      Circle circle = FitCircle(points);
+      if (circle.Valid)
+      {
+        geometry.Rings.push_back(circle);
+      }
+    }
+  }
+};
+
+Session& vtkF3DRenderer::GetMeasurement()
+{
+  if (!this->Measurement)
+  {
+    this->Measurement = std::make_shared<MeasurementInternals>();
+  }
+  return this->Measurement->State;
+}
+void vtkF3DRenderer::ResetMeasurement()
+{
+  this->Measurement.reset();
+}
+void vtkF3DRenderer::SetMeasuring(bool active)
+{
+  auto& state = this->GetMeasurement();
+  state.Active = active;
+  if (active)
+  {
+    state.PanelVisible = true;
+  }
+  const bool detectUnit = !this->Measurement->UnitInitialized;
+  this->Measurement->UnitInitialized = true;
+  if (detectUnit && state.InputUnit == Unit::Unknown && this->Importer &&
+    this->Importer->GetImporterInfoCount() > 0)
+  {
+    bool allMillimeters = true;
+    for (int i = 0; i < this->Importer->GetImporterInfoCount(); ++i)
+    {
+      const auto& info = this->Importer->GetImporterInfo(i);
+      std::string name = info.Name;
+      std::transform(
+        name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+      bool millimeters =
+        name.ends_with(".step") || name.ends_with(".stp") || name.ends_with(".fcstd");
+      if (auto* gltf = vtkGLTFImporter::SafeDownCast(info.Importer))
+      {
+        // This generator is our own exporter, whose numeric coordinates are mm.
+        // Generic glTF units remain unknown and can be declared in the panel.
+        if (const char* file = gltf->GetFileName())
+        {
+          std::ifstream input(file, std::ios::binary);
+          char buffer[1024]{};
+          input.read(buffer, 1023);
+          millimeters = std::string(buffer, static_cast<std::size_t>(input.gcount()))
+                          .find("sw_to_gltf (f3d-clip)") != std::string::npos;
+        }
+      }
+      allMillimeters = allMillimeters && millimeters;
+    }
+    if (allMillimeters)
+    {
+      state.InputUnit = state.OutputUnit = Unit::Millimeter;
+    }
+  }
+}
+bool vtkF3DRenderer::GetMeasuring() const
+{
+  return this->Measurement && this->Measurement->State.Active;
+}
+void vtkF3DRenderer::SetMeasureMode(Mode mode)
+{
+  this->GetMeasurement().SetMode(mode);
+  this->SetMeasuring(true);
+  this->Measurement->GapActors = {};
+}
+void vtkF3DRenderer::ClearMeasurement()
+{
+  this->GetMeasurement().Clear();
+  this->Measurement->GapActors = {};
+}
+void vtkF3DRenderer::NewMeasurement()
+{
+  this->GetMeasurement().NewMeasurement();
+  this->Measurement->GapActors = {};
+}
+void vtkF3DRenderer::UndoMeasurement()
+{
+  auto& state = this->GetMeasurement();
+  state.Undo();
+  if (state.Points.size() < 2)
+  {
+    this->Measurement->GapActors[1] = nullptr;
+  }
+  if (state.Points.empty())
+  {
+    this->Measurement->GapActors[0] = nullptr;
+  }
+}
+void vtkF3DRenderer::RestoreMeasurement(std::size_t index)
+{
+  this->GetMeasurement().Restore(index);
+  this->Measurement->GapActors = {};
+}
+void vtkF3DRenderer::AddMeasureSample(const Sample& point)
+{
+  this->GetMeasurement().AddPoint(point);
+}
+void vtkF3DRenderer::AddMeasurePoint(double x, double y, double z)
+{
+  this->AddMeasureSample({ { x, y, z }, {}, "脚本", "指定坐标" });
+}
+int vtkF3DRenderer::GetMeasurePointCount() const
+{
+  return this->Measurement ? static_cast<int>(this->Measurement->State.Points.size()) : 0;
+}
+double vtkF3DRenderer::GetMeasureDistance() const
+{
+  return this->Measurement && this->Measurement->State.Value.Valid &&
+      this->Measurement->State.Value.HasLength
+    ? this->Measurement->State.Value.Length
+    : -1;
+}
+void vtkF3DRenderer::GetMeasurePoint(int index, double point[3]) const
+{
+  if (!this->Measurement || index < 0 || index >= this->GetMeasurePointCount())
+  {
+    return;
+  }
+  const auto& p = this->Measurement->State.Points[index].Position;
+  std::copy(p.begin(), p.end(), point);
+}
+
+bool vtkF3DRenderer::PickMeasurement(int x, int y)
+{
+  auto& state = this->GetMeasurement();
+  if (!this->Importer)
+  {
+    return false;
+  }
+  auto* picker = this->Measurement->Picker.GetPointer();
+  picker->InitializePickList();
+  picker->PickFromListOn();
+  picker->SetTolerance(0.0005);
+  // Annotation, grid, selection outlines and clipping widgets are excluded.
+  for (const auto& item : this->Importer->GetColoringActorsAndMappers())
+  {
+    for (vtkActor* model : { item.Actor.GetPointer(), item.OriginalActor })
+    {
+      if (model->GetVisibility() && model->GetPickable() &&
+        model->GetProperty()->GetOpacity() > 0 && this->HasViewProp(model))
+      {
+        picker->AddPickList(model);
+      }
+    }
+  }
+  if (!picker->Pick(x, y, 0, this) || !picker->GetActor() || !picker->GetDataSet())
+  {
+    state.Value.Message = "鼠标位置没有可拾取的表面";
+    return false;
+  }
+  auto* actor = picker->GetActor();
+  auto* data = picker->GetDataSet();
+  if (!this->Measurement->Locators.count(data) && data->GetNumberOfCells() > 128)
+  {
+    vtkNew<vtkStaticCellLocator> locator;
+    locator->SetDataSet(data);
+    locator->BuildLocator();
+    picker->AddLocator(locator);
+    this->Measurement->Locators[data] = locator;
+  }
+  const double* position = picker->GetPickPosition();
+  Sample sample{ { position[0], position[1], position[2] }, {}, ActorName(this->Importer, actor),
+    "表面" };
+  vtkCell* cell = picker->GetCellId() >= 0 ? data->GetCell(picker->GetCellId()) : nullptr;
+  if (cell && cell->GetCellDimension() == 2 && cell->GetNumberOfPoints() >= 3)
+  {
+    const Vec a = TransformMeasurementPoint(actor, cell->GetPoints()->GetPoint(0));
+    const Vec b = TransformMeasurementPoint(actor, cell->GetPoints()->GetPoint(1));
+    const Vec c = TransformMeasurementPoint(actor, cell->GetPoints()->GetPoint(2));
+    sample.Normal = Cross(Sub(b, a), Sub(c, a));
+  }
+  if (state.Tool == Mode::Rim)
+  {
+    auto* geometry = this->Measurement->GetGeometry(actor, false);
+    if (!geometry)
+    {
+      state.Value.Message = "该对象没有可测量的多边形表面";
+      return false;
+    }
+    this->Measurement->FindRings(actor, *geometry);
+    double best = std::numeric_limits<double>::infinity();
+    Circle selected;
+    for (const Circle& circle : geometry->Rings)
+    {
+      Vec u = Sub(sample.Position, circle.Center);
+      u = Sub(u, Mul(circle.Normal, Dot(u, circle.Normal)));
+      if (Norm(u) <= 0)
+      {
+        continue;
+      }
+      const Vec rim = Add(circle.Center, Mul(u, circle.Radius / Norm(u)));
+      const Vec display = ProjectMeasurementPoint(this, rim);
+      const double distance =
+        (display[0] - x) * (display[0] - x) + (display[1] - y) * (display[1] - y);
+      const double worldDistance = Norm(Sub(sample.Position, rim));
+      if (display[2] >= 0 && display[2] <= 1 && distance <= 14 * 14 && worldDistance < best)
+      {
+        best = worldDistance;
+        selected = circle;
+      }
+    }
+    if (!selected.Valid)
+    {
+      state.Value.Message = "此处未识别到闭合圆边，请靠近圆边点选或使用三点定圆";
+      return false;
+    }
+    state.AddPoint(sample);
+    state.Value = {};
+    state.Value.Valid = state.Value.HasLength = true;
+    state.Value.Ring = selected;
+    state.Value.Length = 2 * selected.Radius;
+    return true;
+  }
+  if (state.SnapVertices &&
+    (state.Tool == Mode::Distance || state.Tool == Mode::Angle || state.Tool == Mode::Circle) &&
+    cell)
+  {
+    double best = 10 * 10;
+    for (vtkIdType i = 0; i < cell->GetNumberOfPoints(); ++i)
+    {
+      const Vec world = TransformMeasurementPoint(actor, cell->GetPoints()->GetPoint(i));
+      const Vec display = ProjectMeasurementPoint(this, world);
+      const double distance =
+        (display[0] - x) * (display[0] - x) + (display[1] - y) * (display[1] - y);
+      if (display[2] >= 0 && display[2] <= 1 && distance <= best)
+      {
+        best = distance;
+        sample.Position = world;
+        sample.Kind = "网格顶点";
+      }
+    }
+  }
+  if (state.Tool == Mode::Gap)
+  {
+    if (state.ReplacePoint < 0 && state.Points.size() >= 2)
+    {
+      this->NewMeasurement();
+    }
+    const int index =
+      state.ReplacePoint >= 0 ? state.ReplacePoint : static_cast<int>(state.Points.size());
+    if (this->Measurement->GapActors[1 - index] == actor)
+    {
+      state.Value.Message = "请选择两个不同的几何对象";
+      return false;
+    }
+    this->Measurement->GapActors[index] = actor;
+    state.AddPoint(sample);
+    if (state.Points.size() == 2)
+    {
+      auto* a = this->Measurement->GapActors[0].GetPointer();
+      auto* b = this->Measurement->GapActors[1].GetPointer();
+      if (!a || !b)
+      {
+        state.Value.Message = "请重新点选两个对象，以重新计算恢复的结果";
+        return false;
+      }
+      auto* ga = this->Measurement->GetGeometry(a, true);
+      auto* gb = this->Measurement->GetGeometry(b, true);
+      if (!ga || !gb)
+      {
+        state.Value.Message = "两个对象都需要包含表面几何";
+        return false;
+      }
+      const auto closest = ga->Surface->DistanceTo(*gb->Surface);
+      if (!closest.Valid)
+      {
+        state.Value.Message = "选中的对象缺少可测量的表面三角形";
+        return false;
+      }
+      state.Value.Valid = state.Value.HasLength = true;
+      state.Value.Length = closest.Distance;
+      state.Value.A = closest.A;
+      state.Value.B = closest.B;
+      state.Value.Message =
+        closest.Distance == 0 ? "两网格表面接触或相交" : "已计算两个完整网格表面的最小距离";
+    }
+  }
+  else
+  {
+    state.AddPoint(sample);
+  }
+  return true;
+}

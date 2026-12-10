@@ -1,5 +1,5 @@
 set(sources "")
-set(private_headers ${CMAKE_CURRENT_SOURCE_DIR}/vtkF3DUserEvents.h)
+set(private_headers ${CMAKE_CURRENT_SOURCE_DIR}/vtkF3DUserEvents.h F3DLocalization.h)
 
 if(VTK_VERSION VERSION_GREATER_EQUAL 9.5.20251001)
   set(F3D_DEFAULT_HDRI "${F3D_SOURCE_DIR}/resources/defaultHDRI.hdr" CACHE PATH "Default HDRI when no HDRI file is provided")
@@ -73,6 +73,7 @@ foreach(file IN LISTS shader_files)
 endforeach()
 
 set(classes
+  F3DMeasurementTools
   F3DLog
   F3DColoringInfoHandler
   vtkF3DCachedLUTTexture
@@ -104,6 +105,8 @@ set(classes
   vtkF3DDisplayDepthRenderPass
   vtkF3DTAAPass
   )
+
+list(APPEND sources vtkF3DRendererMeasurement.cxx)
 
 if (F3D_MODULE_UI)
   set(classes ${classes} vtkF3DImguiActor vtkF3DImguiConsole vtkF3DImguiObserver F3DStyle)

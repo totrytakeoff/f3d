@@ -293,7 +293,7 @@ void vtkF3DImguiConsole::ShowConsole(bool minimal)
     this->InvokeEvent(vtkF3DUserEvents::HideEvent);
   }
 
-  ImGui::Begin("Console", nullptr, winFlags);
+  ImGui::Begin("控制台###Console", nullptr, winFlags);
 
   // Log window, will only show if not in minimal mode
   if (!minimal)
@@ -465,9 +465,9 @@ void vtkF3DImguiConsole::ShowConsole(bool minimal)
     return internals->TextEditCallback(data);
   };
 
-  const bool runCommand = ImGui::InputTextWithHint("##ConsoleInput", "Type a command...",
-    this->Pimpl->CurrentInput.data(), sizeof(this->Pimpl->CurrentInput), inputFlags,
-    TextEditCallbackStub, this->Pimpl.get());
+  const bool runCommand =
+    ImGui::InputTextWithHint("##ConsoleInput", "输入命令…", this->Pimpl->CurrentInput.data(),
+      sizeof(this->Pimpl->CurrentInput), inputFlags, TextEditCallbackStub, this->Pimpl.get());
   ImGui::PopItemWidth();
 
   ImGui::SetItemDefaultFocus();

@@ -112,6 +112,7 @@ public:
     vtkOutputWindow::GetInstance()->AddObserver(vtkF3DUserEvents::ShowEvent, commandCallback);
     vtkOutputWindow::GetInstance()->AddObserver(vtkF3DUserEvents::HideEvent, commandCallback);
     this->VTKInteractor->AddObserver(vtkF3DUserEvents::SceneHierarchyChangedEvent, commandCallback);
+    this->VTKInteractor->AddObserver(vtkF3DUserEvents::MeasurementChangedEvent, commandCallback);
 
     // Disable standard interactor behavior with timer event
     // in order to be able to interact while animating
@@ -1048,6 +1049,124 @@ interactor& interactor_impl::initCommands()
     },
     command_documentation_t{ "measure_clear", "clear measurement points" });
 
+  auto measurementRenderer = [this]()
+  {
+    return vtkF3DRenderer::SafeDownCast(
+      this->Internals->Window.GetRenderWindow()->GetRenderers()->GetFirstRenderer());
+  };
+  this->addCommand(
+    "measure_mode",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 1, "measure_mode");
+      const std::vector<std::string> names = { "distance", "angle", "circle", "rim", "planes",
+        "gap" };
+      const auto found = std::find(names.begin(), names.end(), args[0]);
+      if (found == names.end())
+      {
+        throw std::invalid_argument("measure_mode: distance|angle|circle|rim|planes|gap");
+      }
+      if (auto* ren = measurementRenderer())
+      {
+        ren->SetMeasureMode(static_cast<F3DMeasurementTools::Mode>(found - names.begin()));
+      }
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{
+      "measure_mode distance|angle|circle|rim|planes|gap", "select measurement tool" });
+  this->addCommand(
+    "measure_units",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      if (args.empty() || args.size() > 2)
+      {
+        throw std::invalid_argument("measure_units input_unit [display_unit]");
+      }
+      const std::vector<std::string> names = { "model", "mm", "cm", "m", "in" };
+      auto parse = [&](const std::string& name)
+      {
+        const auto found = std::find(names.begin(), names.end(), name);
+        if (found == names.end())
+        {
+          throw std::invalid_argument("measure_units: model|mm|cm|m|in");
+        }
+        return static_cast<F3DMeasurementTools::Unit>(found - names.begin());
+      };
+      if (auto* ren = measurementRenderer())
+      {
+        auto& state = ren->GetMeasurement();
+        state.InputUnit = parse(args[0]);
+        state.OutputUnit = args.size() == 2 ? parse(args[1]) : state.InputUnit;
+      }
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{
+      "measure_units input_unit [display_unit]", "declare model length unit and display unit" });
+  this->addCommand(
+    "measure_plane",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 6, "measure_plane");
+      if (auto* ren = measurementRenderer())
+      {
+        ren->AddMeasureSample({ { std::stod(args[0]), std::stod(args[1]), std::stod(args[2]) },
+          { std::stod(args[3]), std::stod(args[4]), std::stod(args[5]) }, "脚本平面",
+          "指定坐标／法向" });
+      }
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "measure_plane x y z nx ny nz", "add a point and plane normal" });
+  this->addCommand(
+    "measure_pick",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 2, "measure_pick");
+      this->Internals->Window.render();
+      if (auto* ren = measurementRenderer())
+      {
+        ren->PickMeasurement(std::stoi(args[0]), std::stoi(args[1]));
+      }
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "measure_pick x y",
+      "pick model geometry at display pixel coordinates (origin bottom left)" });
+  this->addCommand(
+    "measure_new",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "measure_new");
+      if (auto* ren = measurementRenderer())
+      {
+        ren->NewMeasurement();
+      }
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "measure_new", "save result to history and start a new measurement" });
+  this->addCommand(
+    "measure_undo",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "measure_undo");
+      if (auto* ren = measurementRenderer())
+      {
+        ren->UndoMeasurement();
+      }
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "measure_undo", "remove the last measurement point" });
+  this->addCommand(
+    "measure_report",
+    [measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "measure_report");
+      if (auto* ren = measurementRenderer())
+      {
+        log::info(ren->GetMeasurement().Report());
+      }
+    },
+    command_documentation_t{
+      "measure_report", "print current result, coordinates, units and measurement method" });
+
   this->addCommand(
     "cycle",
     [&](const std::vector<std::string>& args)
@@ -1743,7 +1862,7 @@ interactor& interactor_impl::initBindings()
   {
     vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(
       this->Internals->Window.GetRenderWindow()->GetRenderers()->GetFirstRenderer());
-    return std::pair(std::string("Measure distance"), std::string(ren && ren->GetMeasuring() ? "ON" : "OFF"));
+    return std::pair(std::string("Measurement tools"), std::string(ren && ren->GetMeasuring() ? "ON" : "OFF"));
   }, .Type = f3d::interactor::BindingType::TOGGLE, .Notify = true});
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "E"}, .Commands = {"toggle render.show_edges"},.Group = "Scene", .DocCallback = std::bind(docTglOpt, "Toggle edges display", std::cref(opts.render.show_edges)), .Type = f3d::interactor::BindingType::TOGGLE});
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "X"}, .Commands = {"toggle ui.axis"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Toggle axes display", std::cref(opts.ui.axis)), .Type = f3d::interactor::BindingType::TOGGLE});

@@ -196,7 +196,7 @@ class AppearanceCatalog:
         key = str(path), configuration.casefold()
         if key not in self.records:
             if not self.records or len(self.records) % 10 == 0:
-                print(f"sw_appearance: reading source {len(self.records) + 1}: {Path(path).name}", flush=True)
+                print(f"sw_appearance：读取原始外观 {len(self.records) + 1}： {Path(path).name}", flush=True)
             self.records[key] = extract_part(path, configuration)
         return self.records[key]
 

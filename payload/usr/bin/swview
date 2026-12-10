@@ -5,22 +5,22 @@
 # so their displayed geometry and per-part tree remain available.
 set -e
 if [ "$#" -lt 1 ]; then
-  echo "usage: swview <file.sldprt|file.sldasm> [extra f3d options]" >&2
+  echo "用法：swview <零件.sldprt|装配体.sldasm> [其他查看器选项]" >&2
   exit 2
 fi
 file=$1; shift
-appearance=${SWVIEW_SOURCE_APPEARANCE:-0}
+appearance=${SWVIEW_SOURCE_APPEARANCE:-1}
 case "$appearance" in
   0|1) ;;
-  *) echo "swview: SWVIEW_SOURCE_APPEARANCE must be 0 or 1" >&2; exit 2 ;;
+  *) echo "swview：原始外观开关 SWVIEW_SOURCE_APPEARANCE 必须为 0 或 1" >&2; exit 2 ;;
 esac
 file=$(python3 -I -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$file")
-[ -f "$file" ] || { echo "swview: no such file: $file" >&2; exit 1; }
+[ -f "$file" ] || { echo "swview：找不到文件： $file" >&2; exit 1; }
 ext=$(printf '%s' "${file##*.}" | tr 'A-Z' 'a-z')
 case "$ext" in
   sldprt|sldasm) ;;
-  slddrw) echo "swview: SolidWorks drawings (.slddrw) are not supported" >&2; exit 2 ;;
-  *) echo "swview: expected .sldprt or .sldasm" >&2; exit 2 ;;
+  slddrw) echo "swview：暂不支持 SolidWorks 工程图（.slddrw）" >&2; exit 2 ;;
+  *) echo "swview：请选择 .sldprt 零件或 .sldasm 装配体" >&2; exit 2 ;;
 esac
 
 self=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -38,8 +38,8 @@ if [ -z "$addon" ]; then
     if [ -d "$d/freecad_opensw" ]; then addon=$d; break; fi
   done
 fi
-[ -n "$addon" ] || { echo "swview: FreeCADOpenSW addon not found (set FREECAD_OPENSW_ADDON)" >&2; exit 1; }
-command -v freecad >/dev/null 2>&1 || { echo "swview: 'freecad' not found, install FreeCAD" >&2; exit 1; }
+[ -n "$addon" ] || { echo "swview：未找到 FreeCADOpenSW 插件，请设置 FREECAD_OPENSW_ADDON" >&2; exit 1; }
+command -v freecad >/dev/null 2>&1 || { echo "swview：未找到 freecad 命令，请先安装 FreeCAD" >&2; exit 1; }
 
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/swview"
 mkdir -p "$cache"
@@ -86,7 +86,7 @@ flock -x 9
 if [ ! -s "$out" ] || [ "$file" -nt "$out" ]; then
   rm -rf "$job"; mkdir -p "$job"
   python3 -I -c 'import json,sys; open(sys.argv[1],"w",encoding="utf-8").write(json.dumps({"source": sys.argv[2]}))' "$job/request.json" "$file"
-  echo "swview: converting $(basename "$file") …" >&2
+  echo "swview：正在转换 $(basename "$file") …" >&2
   QT_QPA_PLATFORM=offscreen PYTHONDONTWRITEBYTECODE=1 \
   FREECAD_OPENSW_JOB="$job" FREECAD_OPENSW_ADDON="$addon" \
   XDG_CONFIG_HOME="$job/config" XDG_CACHE_HOME="$job/cache" XDG_DATA_HOME="$job/data" \
@@ -94,9 +94,9 @@ if [ ! -s "$out" ] || [ "$file" -nt "$out" ]; then
   if [ -s "$job/converted.FCStd" ]; then
     mv "$job/converted.FCStd" "$out"
     [ -s "$job/result.json" ] && cp "$job/result.json" "$res"
-    echo "swview: cached $out" >&2
+    echo "swview：几何缓存已保存：$out" >&2
   else
-    echo "swview: conversion failed, log: $job/child.log" >&2
+    echo "swview：转换失败，日志： $job/child.log" >&2
     tail -n 5 "$job/child.log" >&2 || true
     exit 1
   fi
@@ -110,7 +110,7 @@ import sys
 result = json.load(open(sys.argv[1], encoding="utf-8"))
 if result.get("error"):
     raise SystemExit("swview: " + result["error"])
-prefix = "swview: warning: " if result.get("warning") else "swview: "
+prefix = "swview：提示：" if result.get("warning") else "swview: "
 print(prefix + result.get("summary", "Converted"), file=sys.stderr)
 PYSTATUS
 fi
@@ -134,12 +134,12 @@ PYMODE
 
 target=$out
 if [ "$mode" = gltf ]; then
-  [ -n "$helper" ] || { echo "swview: sw_to_gltf.py not found, cannot show mesh-only assembly" >&2; exit 1; }
+  [ -n "$helper" ] || { echo "swview：缺少 sw_to_gltf.py，无法导出显示几何" >&2; exit 1; }
   model="$cache/$scene_key.model"
   gltf="$model/sw.gltf"
   if [ ! -s "$gltf" ] || [ ! -s "$model/sw.bin" ] || [ "$out" -nt "$gltf" ] || { [ "$appearance" = 1 ] && [ ! -s "$model/sw.appearance.json" ]; }; then
     rm -rf "$model" "$cache/$scene_key.xdg"; mkdir -p "$model" "$cache/$scene_key.xdg"
-    echo "swview: exporting the assembly scene to glTF …" >&2
+    echo "swview：正在导出模型显示几何与外观…" >&2
     appearance_source=""
     [ "$appearance" = 1 ] && appearance_source=$file
     SWVIEW_SW_SOURCE="$appearance_source" FREECAD_OPENSW_ADDON="$addon" \
@@ -148,7 +148,7 @@ if [ "$mode" = gltf ]; then
     XDG_CONFIG_HOME="$cache/$scene_key.xdg/config" XDG_CACHE_HOME="$cache/$scene_key.xdg/cache" \
     XDG_DATA_HOME="$cache/$scene_key.xdg/data" \
       freecadcmd -c 'import os, runpy; runpy.run_path(os.environ["SWVIEW_GLTF_HELPER"], run_name="__main__")' || {
-        echo "swview: glTF export failed" >&2; exit 1; }
+        echo "swview：显示模型导出失败" >&2; exit 1; }
     rm -rf "$cache/$scene_key.xdg"
   fi
   target=$gltf
@@ -167,7 +167,7 @@ if [ -x "$self/f3d-clip" ]; then
 elif command -v f3d-clip >/dev/null 2>&1; then
   runner=f3d-clip
 else
-  echo "swview: f3d-clip not found" >&2; exit 1
+  echo "swview：未找到 f3d-clip 查看器" >&2; exit 1
 fi
 if [ -n "$font" ]; then
   exec "$runner" "$target" --scene-hierarchy --font-file="$font" "$@"

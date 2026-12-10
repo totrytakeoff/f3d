@@ -62,6 +62,13 @@ void vtkF3DInteractorStyle::PickAndSelect(int x, int y)
     return;
   }
 
+  if (renderer->GetMeasuring())
+  {
+    renderer->PickMeasurement(x, y);
+    this->Interactor->Render();
+    return;
+  }
+
   // vtkCellPicker intersects the geometry with the view ray. Hardware picking
   // (vtkPropPicker) comes back empty with F3D's custom render passes, and the
   // exact hit point is what measurement needs anyway.
@@ -104,15 +111,6 @@ void vtkF3DInteractorStyle::PickAndSelect(int x, int y)
     if (flatActorId < 0)
     {
       continue;
-    }
-
-    if (renderer->GetMeasuring())
-    {
-      double picked[3];
-      picker->GetPickPosition(picked);
-      renderer->AddMeasurePoint(picked[0], picked[1], picked[2]);
-      this->Interactor->Render();
-      return;
     }
 
     vtkDataAssembly* assembly = info.DataAssembly;
@@ -243,6 +241,24 @@ void vtkF3DInteractorStyle::OnDropFiles(vtkStringArray* files)
 //----------------------------------------------------------------------------
 void vtkF3DInteractorStyle::OnKeyPress()
 {
+  this->FindPokedRenderer(0, 0);
+  auto* renderer = vtkF3DRenderer::SafeDownCast(this->CurrentRenderer);
+  if (renderer && renderer->GetMeasuring())
+  {
+    const std::string key = this->Interactor->GetKeySym();
+    if (key == "Escape")
+    {
+      renderer->SetMeasuring(false);
+      this->Interactor->Render();
+      return;
+    }
+    if (key == "BackSpace" || key == "Delete")
+    {
+      renderer->UndoMeasurement();
+      this->Interactor->Render();
+      return;
+    }
+  }
   this->InvokeEvent(vtkF3DUserEvents::KeyPressEvent, nullptr);
 }
 
@@ -256,6 +272,15 @@ void vtkF3DInteractorStyle::Rotate()
 
   vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(this->CurrentRenderer);
   vtkRenderWindowInteractor* rwi = this->Interactor;
+  if (ren->GetMeasuring() && this->DownPosition[0] >= 0)
+  {
+    const int dx = rwi->GetEventPosition()[0] - this->DownPosition[0];
+    const int dy = rwi->GetEventPosition()[1] - this->DownPosition[1];
+    if (dx * dx + dy * dy <= 25)
+    {
+      return;
+    }
+  }
 
   const int dx = rwi->GetEventPosition()[0] - rwi->GetLastEventPosition()[0];
   const int dy = rwi->GetEventPosition()[1] - rwi->GetLastEventPosition()[1];

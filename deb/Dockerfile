@@ -10,6 +10,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fakeroot dpkg-dev file \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk \
+ && rm -rf /var/lib/apt/lists/*
 COPY . /src/f3d
 RUN cmake -S /src/f3d -B /src/build -GNinja -DCMAKE_BUILD_TYPE=Release \
       -DF3D_PLUGIN_BUILD_OCCT=ON \

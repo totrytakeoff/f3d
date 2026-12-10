@@ -686,10 +686,8 @@ bool vtkF3DMetaImporter::Update()
 //----------------------------------------------------------------------------
 std::string vtkF3DMetaImporter::GetOutputsDescription()
 {
-  std::string description =
-    "Number of files: " + std::to_string(this->Pimpl->Importers.size()) + "\n";
-  description +=
-    "Number of actors: " + std::to_string(this->ActorCollection->GetNumberOfItems()) + "\n";
+  std::string description = "Number of files: " + std::to_string(this->Pimpl->Importers.size()) + "\n";
+  description += "Number of actors: " + std::to_string(this->ActorCollection->GetNumberOfItems()) + "\n";
   description += std::accumulate(this->Pimpl->Importers.begin(), this->Pimpl->Importers.end(),
     std::string(), [](const std::string& a, const auto& importerInfo)
     { return a + "----------\n" + importerInfo.Importer->GetOutputsDescription(); });

@@ -272,6 +272,7 @@ void vtkF3DRenderer::ReleaseGraphicsResources(vtkWindow* w)
 //----------------------------------------------------------------------------
 void vtkF3DRenderer::Initialize()
 {
+  this->ResetMeasurement();
   this->OriginalLightIntensities.clear();
   this->RemoveAllViewProps();
   this->RemoveAllLights();
@@ -1715,9 +1716,23 @@ void vtkF3DRenderer::SetPointSize(const std::optional<double>& pointSize)
 //----------------------------------------------------------------------------
 void vtkF3DRenderer::SetFontFile(const std::optional<fs::path>& fontFile)
 {
-  if (this->FontFile != fontFile)
+  auto preferred = fontFile;
+  if (!preferred.has_value() || preferred->empty())
   {
-    this->FontFile = fontFile;
+    for (const char* candidate : { "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+           "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+           "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc" })
+    {
+      if (fs::is_regular_file(candidate))
+      {
+        preferred = fs::path(candidate);
+        break;
+      }
+    }
+  }
+  if (this->FontFile != preferred)
+  {
+    this->FontFile = preferred;
     this->TextActorsConfigured = false;
   }
 }
@@ -2311,129 +2326,6 @@ void vtkF3DRenderer::ClearSelectionHighlight()
 }
 
 //----------------------------------------------------------------------------
-void vtkF3DRenderer::ClearMeasurementActors()
-{
-  for (auto& actor : this->MeasureActors)
-  {
-    this->RemoveActor(actor);
-  }
-  this->MeasureActors.clear();
-}
-
-//----------------------------------------------------------------------------
-void vtkF3DRenderer::SetMeasuring(bool measuring)
-{
-  this->Measuring = measuring;
-  if (!measuring)
-  {
-    this->ClearMeasurement();
-  }
-}
-
-//----------------------------------------------------------------------------
-bool vtkF3DRenderer::GetMeasuring() const
-{
-  return this->Measuring;
-}
-
-//----------------------------------------------------------------------------
-void vtkF3DRenderer::ClearMeasurement()
-{
-  this->MeasurePoints.clear();
-  this->ClearMeasurementActors();
-}
-
-//----------------------------------------------------------------------------
-void vtkF3DRenderer::AddMeasurePoint(double x, double y, double z)
-{
-  // A third click starts a new measurement.
-  if (this->MeasurePoints.size() >= 2)
-  {
-    this->ClearMeasurement();
-  }
-  this->MeasurePoints.push_back({ x, y, z });
-
-  // Marker size follows the model size so it stays visible at any zoom level.
-  double bounds[6];
-  this->ComputeVisiblePropBounds(bounds);
-  double radius = 1.0;
-  if (bounds[0] <= bounds[1])
-  {
-    const double dx = bounds[1] - bounds[0];
-    const double dy = bounds[3] - bounds[2];
-    const double dz = bounds[5] - bounds[4];
-    const double diag = std::sqrt(dx * dx + dy * dy + dz * dz);
-    if (diag > 0.0)
-    {
-      radius = diag * 0.008;
-    }
-  }
-
-  vtkNew<vtkSphereSource> sphere;
-  sphere->SetCenter(x, y, z);
-  sphere->SetRadius(radius);
-  sphere->SetThetaResolution(24);
-  sphere->SetPhiResolution(16);
-  vtkNew<vtkPolyDataMapper> markerMapper;
-  markerMapper->SetInputConnection(sphere->GetOutputPort());
-  vtkNew<vtkActor> marker;
-  marker->SetMapper(markerMapper);
-  marker->GetProperty()->SetColor(1.0, 0.55, 0.1);
-  marker->GetProperty()->LightingOff();
-  this->AddActor(marker);
-  this->MeasureActors.push_back(marker);
-
-  if (this->MeasurePoints.size() == 2)
-  {
-    vtkNew<vtkLineSource> line;
-    line->SetPoint1(this->MeasurePoints[0].data());
-    line->SetPoint2(this->MeasurePoints[1].data());
-    vtkNew<vtkTubeFilter> tube;
-    tube->SetInputConnection(line->GetOutputPort());
-    tube->SetRadius(radius * 0.45);
-    tube->SetNumberOfSides(12);
-    vtkNew<vtkPolyDataMapper> lineMapper;
-    lineMapper->SetInputConnection(tube->GetOutputPort());
-    vtkNew<vtkActor> lineActor;
-    lineActor->SetMapper(lineMapper);
-    lineActor->GetProperty()->SetColor(1.0, 0.55, 0.1);
-    lineActor->GetProperty()->LightingOff();
-    this->AddActor(lineActor);
-    this->MeasureActors.push_back(lineActor);
-  }
-}
-
-//----------------------------------------------------------------------------
-int vtkF3DRenderer::GetMeasurePointCount() const
-{
-  return static_cast<int>(this->MeasurePoints.size());
-}
-
-//----------------------------------------------------------------------------
-double vtkF3DRenderer::GetMeasureDistance() const
-{
-  if (this->MeasurePoints.size() < 2)
-  {
-    return -1.0;
-  }
-  double delta[3];
-  vtkMath::Subtract(this->MeasurePoints[1].data(), this->MeasurePoints[0].data(), delta);
-  return vtkMath::Norm(delta);
-}
-
-//----------------------------------------------------------------------------
-void vtkF3DRenderer::GetMeasurePoint(int index, double point[3]) const
-{
-  if (index < 0 || index >= static_cast<int>(this->MeasurePoints.size()))
-  {
-    return;
-  }
-  point[0] = this->MeasurePoints[index][0];
-  point[1] = this->MeasurePoints[index][1];
-  point[2] = this->MeasurePoints[index][2];
-}
-
-//----------------------------------------------------------------------------
 void vtkF3DRenderer::ZoomToActors(const std::vector<vtkActor*>& actors)
 {
   double bounds[6] = { VTK_DOUBLE_MAX, VTK_DOUBLE_MIN, VTK_DOUBLE_MAX, VTK_DOUBLE_MIN,
@@ -2654,30 +2546,6 @@ void vtkF3DRenderer::SetInteractionStyle(const std::string& style)
 void vtkF3DRenderer::UpdateActors()
 {
   assert(this->Importer);
-
-  // Float the measurement markers slightly toward the camera so a marker centred
-  // on the surface is not half buried inside the model.
-  if (!this->MeasureActors.empty())
-  {
-    double direction[3];
-    this->GetActiveCamera()->GetDirectionOfProjection(direction);
-    double bounds[6];
-    this->ComputeVisiblePropBounds(bounds);
-    double epsilon = 0.0;
-    if (bounds[0] <= bounds[1])
-    {
-      const double dx = bounds[1] - bounds[0];
-      const double dy = bounds[3] - bounds[2];
-      const double dz = bounds[5] - bounds[4];
-      epsilon = std::sqrt(dx * dx + dy * dy + dz * dz) * 0.002;
-    }
-    vtkNew<vtkTransform> offset;
-    offset->Translate(-direction[0] * epsilon, -direction[1] * epsilon, -direction[2] * epsilon);
-    for (auto& actor : this->MeasureActors)
-    {
-      actor->SetUserMatrix(offset->GetMatrix());
-    }
-  }
 
   // Handle importer changes
   // XXX: Importer only modify itself when adding a new importer,

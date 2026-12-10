@@ -1,0 +1,233 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "F3D measurement regression fixture"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "nodes": [
+        0,
+        1,
+        2,
+        3
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "Block A",
+      "mesh": 0
+    },
+    {
+      "name": "Block B",
+      "mesh": 1
+    },
+    {
+      "name": "Tube - bore diameter 10",
+      "mesh": 2
+    },
+    {
+      "name": "Regression camera",
+      "camera": 0,
+      "translation": [
+        4,
+        0,
+        100
+      ]
+    }
+  ],
+  "meshes": [
+    {
+      "name": "Block A",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0
+          },
+          "indices": 1,
+          "material": 0
+        }
+      ]
+    },
+    {
+      "name": "Block B",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 2
+          },
+          "indices": 3,
+          "material": 1
+        }
+      ]
+    },
+    {
+      "name": "Tube - bore diameter 10",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 4
+          },
+          "indices": 5,
+          "material": 2
+        }
+      ]
+    }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "componentType": 5126,
+      "count": 8,
+      "type": "VEC3",
+      "min": [
+        -22,
+        -5,
+        0
+      ],
+      "max": [
+        -12,
+        5,
+        10
+      ]
+    },
+    {
+      "bufferView": 1,
+      "componentType": 5125,
+      "count": 36,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 2,
+      "componentType": 5126,
+      "count": 8,
+      "type": "VEC3",
+      "min": [
+        -5,
+        -5,
+        0
+      ],
+      "max": [
+        5,
+        5,
+        10
+      ]
+    },
+    {
+      "bufferView": 3,
+      "componentType": 5125,
+      "count": 36,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 4,
+      "componentType": 5126,
+      "count": 256,
+      "type": "VEC3",
+      "min": [
+        14.0,
+        -8.0,
+        0
+      ],
+      "max": [
+        30.0,
+        8.0,
+        10
+      ]
+    },
+    {
+      "bufferView": 5,
+      "componentType": 5125,
+      "count": 1536,
+      "type": "SCALAR"
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 96
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 96,
+      "byteLength": 144
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 240,
+      "byteLength": 96
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 336,
+      "byteLength": 144
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 480,
+      "byteLength": 3072
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 3552,
+      "byteLength": 6144
+    }
+  ],
+  "buffers": [
+    {
+      "uri": "fixture.bin",
+      "byteLength": 9696
+    }
+  ],
+  "materials": [
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.12,
+          0.34,
+          0.6,
+          1
+        ],
+        "metallicFactor": 0.15,
+        "roughnessFactor": 0.5
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.6,
+          0.65,
+          0.7,
+          1
+        ],
+        "metallicFactor": 0.15,
+        "roughnessFactor": 0.5
+      }
+    },
+    {
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.1,
+          0.5,
+          0.3,
+          1
+        ],
+        "metallicFactor": 0.15,
+        "roughnessFactor": 0.5
+      }
+    }
+  ],
+  "cameras": [
+    {
+      "type": "orthographic",
+      "orthographic": {
+        "xmag": 40,
+        "ymag": 25,
+        "znear": 0.1,
+        "zfar": 1000
+      }
+    }
+  ]
+}

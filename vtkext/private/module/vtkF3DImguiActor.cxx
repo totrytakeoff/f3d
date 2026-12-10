@@ -1,7 +1,12 @@
 #include "vtkF3DImguiActor.h"
 
+#include <iomanip>
+#include <sstream>
+#include <tuple>
+
 #include "F3DDefaultLogo.h"
 #include "F3DFontBuffer.h"
+#include "F3DLocalization.h"
 #include "F3DStyle.h"
 #include "F3DUtils.h"
 #include "vtkF3DImguiConsole.h"
@@ -197,7 +202,9 @@ protected:
       ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.55f, 0.1f, 1.0f));
     }
 
-    if (ImGui::Selectable(vtkF3DMetaImporter::GetNodeLabel(this->GetAssembly(), nodeid),
+    if (ImGui::Selectable(
+          F3DLocalization::ModelLabel(vtkF3DMetaImporter::GetNodeLabel(this->GetAssembly(), nodeid))
+            .c_str(),
           selected, ImGuiSelectableFlags_AllowDoubleClick))
     {
       if (this->SelectionFromTree)
@@ -220,6 +227,12 @@ protected:
         this->RenderWindow->GetInteractor()->InvokeEvent(
           vtkF3DUserEvents::SceneHierarchyChangedEvent, nullptr);
       }
+    }
+
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip(
+        "单击：选中并定位\n双击：单独显示／恢复全部\n复选框：显示／隐藏该零件及子件");
     }
 
     if (this->ImporterId == this->ScrollImporterId &&
@@ -728,11 +741,11 @@ void vtkF3DImguiActor::RenderSceneHierarchy(vtkOpenGLRenderWindow* renWin)
     ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoSavedSettings |
     ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoMove;
 
-  ImGui::Begin("Scene Hierarchy", nullptr, flags);
+  ImGui::Begin("装配树###SceneHierarchy", nullptr, flags);
 
   ImGui::SetNextItemWidth(-1.f);
-  ImGui::InputTextWithHint(
-    "##hierarchy_filter", "Search...", this->SceneHierarchyFilter, IM_ARRAYSIZE(this->SceneHierarchyFilter));
+  ImGui::InputTextWithHint("##hierarchy_filter", "搜索…", this->SceneHierarchyFilter,
+    IM_ARRAYSIZE(this->SceneHierarchyFilter));
 
   vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(renWin->GetRenderers()->GetFirstRenderer());
   assert(ren != nullptr);
@@ -770,6 +783,7 @@ void vtkF3DImguiActor::RenderSceneHierarchy(vtkOpenGLRenderWindow* renWin)
       std::function<bool(int)> dfs = [&](int id) -> bool
       {
         std::string label = vtkF3DMetaImporter::GetNodeLabel(info.DataAssembly, id);
+        label += " " + F3DLocalization::ModelLabel(label);
         std::transform(label.begin(), label.end(), label.begin(),
           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         const bool match = label.find(needle) != std::string::npos;
@@ -807,54 +821,336 @@ void vtkF3DImguiActor::RenderSceneHierarchy(vtkOpenGLRenderWindow* renWin)
 //----------------------------------------------------------------------------
 void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
 {
-  vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(renWin->GetRenderers()->GetFirstRenderer());
+  using namespace F3DMeasurementTools;
+  auto* ren = vtkF3DRenderer::SafeDownCast(renWin->GetRenderers()->GetFirstRenderer());
   if (!ren)
   {
     return;
   }
-
-  const int pointCount = ren->GetMeasurePointCount();
-  if (!ren->GetMeasuring() && pointCount == 0)
+  auto& state = ren->GetMeasurement();
+  if (!state.PanelVisible)
   {
     return;
   }
+  auto signature = [&]()
+  {
+    return std::tuple(state.Active, state.PanelVisible, state.Tool, state.SnapVertices,
+      state.ReplacePoint, state.Decimals, state.InputUnit, state.OutputUnit, state.History.size(),
+      state.Report());
+  };
+  const auto before = signature();
+  const auto* viewport = ImGui::GetMainViewport();
+  auto* draw = ImGui::GetBackgroundDrawList();
+  auto project = [&](const Vec& p, ImVec2& screen)
+  {
+    ren->SetWorldPoint(p[0], p[1], p[2], 1);
+    ren->WorldToDisplay();
+    const double* d = ren->GetDisplayPoint();
+    screen = ImVec2(viewport->Pos.x + d[0], viewport->Pos.y + renWin->GetSize()[1] - d[1]);
+    return d[2] >= 0 && d[2] <= 1;
+  };
+  auto line = [&](const Vec& a, const Vec& b, ImU32 color)
+  {
+    ImVec2 x, y;
+    if (project(a, x) && project(b, y))
+    {
+      draw->AddLine(x, y, color, 2.f);
+    }
+  };
+  auto label = [&](const Vec& point, const std::string& text, ImU32 color)
+  {
+    ImVec2 p;
+    if (!project(point, p))
+    {
+      return;
+    }
+    const auto size = ImGui::CalcTextSize(text.c_str());
+    p.x += 9;
+    p.y -= size.y + 7;
+    draw->AddRectFilled(ImVec2(p.x - 4, p.y - 2), ImVec2(p.x + size.x + 4, p.y + size.y + 2),
+      IM_COL32(20, 25, 32, 225), 3);
+    draw->AddText(p, color, text.c_str());
+  };
+  const ImU32 colors[3] = { IM_COL32(255, 172, 64, 255), IM_COL32(70, 210, 255, 255),
+    IM_COL32(210, 145, 255, 255) };
+  const auto& value = state.Value;
+  for (std::size_t i = 0; i < state.Points.size(); ++i)
+  {
+    Vec p = state.Points[i].Position;
+    if (value.Valid && (state.Tool == Mode::Gap || (state.Tool == Mode::Planes && value.HasLength)))
+    {
+      p = i == 0 ? value.A : value.B;
+    }
+    ImVec2 screen;
+    if (project(p, screen))
+    {
+      draw->AddCircleFilled(screen, 5, colors[i % 3]);
+      draw->AddCircle(screen, 7, IM_COL32(10, 15, 20, 255), 16, 1.5f);
+      label(p,
+        state.Tool == Mode::Gap ? (i == 0 ? "最近点 A" : "最近点 B") : "P" + std::to_string(i + 1),
+        colors[i % 3]);
+    }
+  }
+  if (value.Valid)
+  {
+    if (state.Tool == Mode::Distance || state.Tool == Mode::Gap ||
+      (state.Tool == Mode::Planes && value.HasLength))
+    {
+      line(value.A, value.B, colors[0]);
+      std::ostringstream caption;
+      caption << std::fixed << std::setprecision(state.Decimals)
+              << state.DisplayLength(value.Length) << ' ' << state.LengthUnitName();
+      label(Mul(Add(value.A, value.B), 0.5), caption.str(), IM_COL32_WHITE);
+    }
+    if (state.Tool == Mode::Angle)
+    {
+      line(state.Points[0].Position, state.Points[1].Position, colors[0]);
+      line(state.Points[1].Position, state.Points[2].Position, colors[1]);
+      const Vec a = Sub(state.Points[0].Position, state.Points[1].Position);
+      const Vec b = Sub(state.Points[2].Position, state.Points[1].Position);
+      Vec n = Cross(a, b);
+      if (Norm(n) > Norm(a) * Norm(b) * 1e-12)
+      {
+        n = Mul(n, 1 / Norm(n));
+        const Vec u = Mul(a, 1 / Norm(a)), v = Cross(n, u);
+        const double radius = std::min(Norm(a), Norm(b)) * 0.25;
+        Vec previous = Add(state.Points[1].Position, Mul(u, radius));
+        for (int i = 1; i <= 40; ++i)
+        {
+          const double angle = value.Degrees * std::acos(-1.) / 180 * i / 40;
+          const Vec next = Add(state.Points[1].Position,
+            Mul(Add(Mul(u, std::cos(angle)), Mul(v, std::sin(angle))), radius));
+          line(previous, next, colors[2]);
+          previous = next;
+        }
+      }
+    }
+    if (value.Ring.Valid)
+    {
+      const auto& circle = value.Ring;
+      Vec u =
+        Cross(circle.Normal, std::abs(circle.Normal[0]) < 0.9 ? Vec{ 1, 0, 0 } : Vec{ 0, 1, 0 });
+      u = Mul(u, 1 / Norm(u));
+      const Vec v = Cross(circle.Normal, u);
+      Vec previous = Add(circle.Center, Mul(u, circle.Radius));
+      for (int i = 1; i <= 96; ++i)
+      {
+        const double angle = 2 * std::acos(-1.) * i / 96;
+        const Vec next = Add(
+          circle.Center, Mul(Add(Mul(u, std::cos(angle)), Mul(v, std::sin(angle))), circle.Radius));
+        line(previous, next, colors[2]);
+        previous = next;
+      }
+      line(circle.Center, Add(circle.Center, Mul(u, circle.Radius)), colors[2]);
+      label(circle.Center, "圆心", colors[2]);
+    }
+  }
 
-  const ImGuiViewport* viewport = ImGui::GetMainViewport();
-  assert(viewport);
   constexpr float margin = F3DStyle::GetDefaultMargin();
-
   ImGui::SetNextWindowPos(
-    ImVec2(margin, viewport->WorkSize.y - margin), ImGuiCond_Always, ImVec2(0.f, 1.f));
-  ImGui::SetNextWindowSize(ImVec2(360.f, pointCount >= 2 ? 112.f : 92.f), ImGuiCond_Always);
-
-  const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse |
-    ImGuiWindowFlags_NoBringToFrontOnFocus;
-
-  ImGui::Begin("Measurement", nullptr, flags);
-
-  if (pointCount >= 2)
+    ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - margin, viewport->WorkPos.y + margin),
+    ImGuiCond_FirstUseEver, ImVec2(1, 0));
+  ImGui::SetNextWindowSizeConstraints(
+    ImVec2(390, 100), ImVec2(600, viewport->WorkSize.y - 2 * margin));
+  ImGui::SetNextWindowSize(ImVec2(430, 0), ImGuiCond_FirstUseEver);
+  bool open = true;
+  if (ImGui::Begin("测量工具###Measurement", &open,
+        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
   {
-    double p0[3];
-    double p1[3];
-    ren->GetMeasurePoint(0, p0);
-    ren->GetMeasurePoint(1, p1);
-    ImGui::Text("Distance: %.3f", ren->GetMeasureDistance());
-    ImGui::Text("dX %.3f   dY %.3f   dZ %.3f", p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
-    ImGui::TextDisabled("model units (mm for CAD files)");
+    int tool = static_cast<int>(state.Tool);
+    if (ImGui::Combo("测量方式", &tool,
+          "两点距离\0三点夹角（P2为顶点）\0三点定圆\0圆边拟合（单击）\0平面关系\0最小表面距离\0"))
+    {
+      ren->SetMeasureMode(static_cast<Mode>(tool));
+    }
+    bool active = state.Active;
+    if (ImGui::Checkbox("在视口中点选", &active))
+    {
+      ren->SetMeasuring(active);
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(
+      state.Tool == Mode::Planes || state.Tool == Mode::Gap || state.Tool == Mode::Rim);
+    ImGui::Checkbox("吸附网格顶点", &state.SnapVertices);
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("鼠标距命中网格单元的顶点不超过 10 像素时吸附");
+    }
+    ImGui::EndDisabled();
+    const char* units = "未知／模型单位\0mm\0cm\0m\0in\0";
+    int input = static_cast<int>(state.InputUnit), output = static_cast<int>(state.OutputUnit);
+    ImGui::SetNextItemWidth(150);
+    if (ImGui::Combo("输入单位", &input, units))
+    {
+      state.InputUnit = static_cast<Unit>(input);
+      if (output == 0)
+      {
+        state.OutputUnit = state.InputUnit;
+      }
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(85);
+    ImGui::BeginDisabled(state.InputUnit == Unit::Unknown);
+    if (ImGui::Combo("显示单位", &output, "与输入一致\0mm\0cm\0m\0in\0"))
+    {
+      state.OutputUnit = static_cast<Unit>(output);
+    }
+    ImGui::EndDisabled();
+    ImGui::SetNextItemWidth(150);
+    ImGui::SliderInt("小数位数", &state.Decimals, 0, 6);
+    ImGui::Separator();
+    if (value.Valid)
+    {
+      if (value.HasLength)
+      {
+        ImGui::TextColored(ImVec4(1, .72f, .25f, 1), "%s: %.*f %s",
+          value.Ring.Valid ? "直径" : "距离", state.Decimals, state.DisplayLength(value.Length),
+          state.LengthUnitName());
+      }
+      if (value.HasAngle)
+      {
+        ImGui::TextColored(ImVec4(1, .72f, .25f, 1), "夹角：%.*f°", state.Decimals, value.Degrees);
+      }
+      if (value.Ring.Valid)
+      {
+        ImGui::Text("半径：%.*f %s", state.Decimals, state.DisplayLength(value.Ring.Radius),
+          state.LengthUnitName());
+        ImGui::Text("圆心：%.*f，%.*f，%.*f", state.Decimals,
+          state.DisplayLength(value.Ring.Center[0]), state.Decimals,
+          state.DisplayLength(value.Ring.Center[1]), state.Decimals,
+          state.DisplayLength(value.Ring.Center[2]));
+        if (state.Tool == Mode::Rim)
+        {
+          ImGui::Text(
+            "拟合残差：%.6g %s", state.DisplayLength(value.Ring.Residual), state.LengthUnitName());
+        }
+      }
+      if (state.Tool == Mode::Distance || state.Tool == Mode::Gap ||
+        (state.Tool == Mode::Planes && value.HasLength))
+      {
+        const Vec d = Sub(value.B, value.A);
+        ImGui::Text("dX %.*f   dY %.*f   dZ %.*f", state.Decimals, state.DisplayLength(d[0]),
+          state.Decimals, state.DisplayLength(d[1]), state.Decimals, state.DisplayLength(d[2]));
+      }
+    }
+    else if (state.Active)
+    {
+      ImGui::TextColored(ImVec4(.4f, .85f, 1, 1), "请选取第 %d / %d 点",
+        static_cast<int>(state.Points.size()) + 1, RequiredPoints(state.Tool));
+    }
+    if (!value.Message.empty())
+    {
+      ImGui::TextWrapped("%s", value.Message.c_str());
+    }
+    if (value.Valid && (state.Tool == Mode::Gap || (state.Tool == Mode::Planes && value.HasLength)))
+    {
+      ImGui::Text("结果点 A：%.*f，%.*f，%.*f", state.Decimals, state.DisplayLength(value.A[0]),
+        state.Decimals, state.DisplayLength(value.A[1]), state.Decimals,
+        state.DisplayLength(value.A[2]));
+      ImGui::Text("结果点 B：%.*f，%.*f，%.*f", state.Decimals, state.DisplayLength(value.B[0]),
+        state.Decimals, state.DisplayLength(value.B[1]), state.Decimals,
+        state.DisplayLength(value.B[2]));
+    }
+    if (state.Tool == Mode::Angle)
+    {
+      ImGui::TextDisabled("按 P1、P2、P3 点选，P2 为角的顶点");
+    }
+    else if (state.Tool == Mode::Rim)
+    {
+      ImGui::TextWrapped("请在闭合圆边附近单击，直径由网格圆边拟合得出");
+    }
+    else if (state.Tool == Mode::Planes)
+    {
+      ImGui::TextWrapped("点选两个表面三角面。平行时测量无限平面间距，否则显示夹角");
+    }
+    else if (state.Tool == Mode::Gap)
+    {
+      ImGui::TextWrapped("点选两个对象，计算完整网格表面（含被遮挡三角面）的最小距离");
+    }
+    if (state.ReplacePoint >= 0)
+    {
+      ImGui::TextColored(ImVec4(.4f, .85f, 1, 1), "下次点击将替换 P%d", state.ReplacePoint + 1);
+    }
+    for (std::size_t i = 0; i < state.Points.size(); ++i)
+    {
+      ImGui::PushID(static_cast<int>(i));
+      if (ImGui::Button(("重选 P" + std::to_string(i + 1)).c_str()))
+      {
+        state.ReplacePoint = static_cast<int>(i);
+        ren->SetMeasuring(true);
+      }
+      ImGui::SameLine();
+      ImGui::Text("%s", state.Points[i].Kind.c_str());
+      if (!state.Points[i].Object.empty())
+      {
+        ImGui::TextWrapped("%s", state.Points[i].Object.c_str());
+      }
+      const Vec& p = state.Points[i].Position;
+      ImGui::TextDisabled("%.*f, %.*f, %.*f", state.Decimals, state.DisplayLength(p[0]),
+        state.Decimals, state.DisplayLength(p[1]), state.Decimals, state.DisplayLength(p[2]));
+      ImGui::PopID();
+    }
+    ImGui::Separator();
+    if (ImGui::Button("新建"))
+    {
+      ren->NewMeasurement();
+    }
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("保存当前结果到历史记录，并开始新的测量");
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("撤销"))
+    {
+      ren->UndoMeasurement();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("清空"))
+    {
+      ren->ClearMeasurement();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!value.Valid);
+    if (ImGui::Button("复制结果"))
+    {
+      ImGui::SetClipboardText(state.Report().c_str());
+    }
+    ImGui::EndDisabled();
+    if (!state.History.empty() && ImGui::CollapsingHeader("历史记录"))
+    {
+      for (std::size_t i = 0; i < state.History.size(); ++i)
+      {
+        const auto& saved = state.History[i];
+        ImGui::PushID(static_cast<int>(i) + 100);
+        if (ImGui::SmallButton("查看"))
+        {
+          ren->RestoreMeasurement(i);
+        }
+        ImGui::SameLine();
+        ImGui::Text("%s: %.*f %s", ModeName(saved.Tool), state.Decimals,
+          saved.Value.HasLength ? state.DisplayLength(saved.Value.Length) : saved.Value.Degrees,
+          saved.Value.HasLength ? state.LengthUnitName() : "°");
+        ImGui::PopID();
+      }
+      if (ImGui::SmallButton("清空历史"))
+      {
+        state.History.clear();
+      }
+    }
+    ImGui::Separator();
+    ImGui::TextDisabled("基于显示网格／世界坐标");
+    ImGui::TextDisabled("D：暂停／继续　Esc：暂停　退格：撤销");
   }
-  else if (pointCount == 1)
-  {
-    ImGui::Text("Measure: click the second point");
-    ImGui::TextDisabled("D exits, third click restarts");
-  }
-  else
-  {
-    ImGui::Text("Measure: click the first point");
-    ImGui::TextDisabled("D exits");
-  }
-
   ImGui::End();
+  if (!open)
+  {
+    state.PanelVisible = false;
+    ren->SetMeasuring(false);
+  }
+  if (before != signature() && renWin->GetInteractor())
+  {
+    renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::MeasurementChangedEvent, nullptr);
+  }
 }
 
 //----------------------------------------------------------------------------
@@ -1161,8 +1457,10 @@ void vtkF3DImguiActor::RenderCheatSheet()
   {
     std::string lowerHaystack = haystack;
     std::string lowerNeedle = needle;
-    std::ranges::transform(lowerHaystack, lowerHaystack.begin(), ::tolower);
-    std::ranges::transform(lowerNeedle, lowerNeedle.begin(), ::tolower);
+    std::ranges::transform(
+      lowerHaystack, lowerHaystack.begin(), [](unsigned char c) { return std::tolower(c); });
+    std::ranges::transform(
+      lowerNeedle, lowerNeedle.begin(), [](unsigned char c) { return std::tolower(c); });
     return lowerHaystack.find(lowerNeedle) != std::string::npos;
   };
 
@@ -1253,20 +1551,20 @@ void vtkF3DImguiActor::RenderCheatSheet()
   }
   ImGui::PushStyleColor(ImGuiCol_FrameBg, F3DStyle::imgui::GetMidColor());
   ImGui::PushItemWidth(-1);
-  ImGui::InputTextWithHint("##SearchFilter", "Search...", this->Pimpl->SearchFilter.data(),
+  ImGui::InputTextWithHint("##SearchFilter", "搜索…", this->Pimpl->SearchFilter.data(),
     this->Pimpl->SearchFilter.size(), ImGuiInputTextFlags_EscapeClearsAll);
   ImGui::PopItemWidth();
   ImGui::PopStyleColor();
 
   if (ImGui::RadioButton(
-        "Description", this->Pimpl->CurrentSearchMode == Internals::SearchMode::Description))
+        "功能说明", this->Pimpl->CurrentSearchMode == Internals::SearchMode::Description))
   {
     this->Pimpl->CurrentSearchMode = Internals::SearchMode::Description;
     this->Pimpl->SearchFocusRequested = true;
   }
   ImGui::SameLine();
   if (ImGui::RadioButton(
-        "Keybind", this->Pimpl->CurrentSearchMode == Internals::SearchMode::Keybind))
+        "快捷键", this->Pimpl->CurrentSearchMode == Internals::SearchMode::Keybind))
   {
     this->Pimpl->CurrentSearchMode = Internals::SearchMode::Keybind;
     this->Pimpl->SearchFocusRequested = true;
@@ -1288,11 +1586,11 @@ void vtkF3DImguiActor::RenderCheatSheet()
       continue;
     }
 
-    ImGui::SeparatorText(group.c_str());
+    ImGui::SeparatorText(F3DLocalization::Chinese(group).c_str());
     ImGui::BeginTable("BindingsTable", 3);
-    ImGui::TableSetupColumn("Description", ImGuiTableColumnFlags_WidthFixed, maxDescTextWidth);
-    ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, maxValueTextWidth);
-    ImGui::TableSetupColumn("Bindings", ImGuiTableColumnFlags_WidthStretch, maxBindingTextWidth);
+    ImGui::TableSetupColumn("功能说明", ImGuiTableColumnFlags_WidthFixed, maxDescTextWidth);
+    ImGui::TableSetupColumn("当前值", ImGuiTableColumnFlags_WidthFixed, maxValueTextWidth);
+    ImGui::TableSetupColumn("按键", ImGuiTableColumnFlags_WidthStretch, maxBindingTextWidth);
     for (const auto& [bind, desc, val, type] : list)
     {
       if (!entryMatches(bind, desc))
@@ -1325,11 +1623,11 @@ void vtkF3DImguiActor::RenderCheatSheet()
       ImGui::TableNextColumn();
       if (type == CheatSheetBindingType::CYCLIC)
       {
-        ImGui::TextColored(valueTextColor, "< %s >", val.c_str());
+        ImGui::TextColored(valueTextColor, "< %s >", F3DLocalization::Chinese(val).c_str());
       }
       else if (type == CheatSheetBindingType::NUMERICAL || type == CheatSheetBindingType::OTHER)
       {
-        ImGui::TextColored(valueTextColor, "%s", val.c_str());
+        ImGui::TextColored(valueTextColor, "%s", F3DLocalization::Chinese(val).c_str());
       }
 
       ImGui::TableNextColumn();

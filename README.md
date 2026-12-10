@@ -1,8 +1,8 @@
 # f3d 工作项目
 
-项目名称待定，正式工作目录为 `/home/myself/workspace/f3d`。目前基于 F3D 4.0.1 开发，命令和软件包暂沿用 `f3d-clip`，版本修订为 `4.0.1-2`。
+项目名称待定，正式工作目录为 `/home/myself/workspace/f3d`。目前基于 F3D 4.0.1 开发，命令和软件包暂沿用 `f3d-clip`，版本修订为 `4.0.1-3`。
 
-提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、轴向拖拽剖切和两点表面测量。SolidWorks 输入由独立的 FreeCADOpenSW 转换器处理。测量基于显示三角面，精确建模与配合编辑仍在 CAD 中完成。
+提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、轴向拖拽剖切和距离、孔径、夹角和表面间距测量。SolidWorks 输入由独立的 FreeCADOpenSW 转换器处理。测量基于显示三角面，精确建模与配合编辑仍在 CAD 中完成。
 
 ## 本机运行
 
@@ -12,11 +12,11 @@ cd /home/myself/workspace/f3d
 ./bin/swview /absolute/path/model.SLDASM
 ```
 
-`H` 切换部件树，`D` 切换两点测量，`C` 切换轴向剖切。树中单击选择，双击隔离/恢复。详细操作见 [USAGE](docs/USAGE.md)。
+`H` 切换部件树，`D` 打开测量工具，`C` 切换轴向剖切。树中单击选择，双击隔离/恢复。距离、圆孔、角度、平面关系与最小表面距离的操作见 [MEASUREMENT](docs/MEASUREMENT.md)，其余见 [USAGE](docs/USAGE.md)。
 
 SW 支持依赖 FreeCAD 和 [FreeCADOpenSW](../SW/FreeCADOpenSW/README.md)。可通过 `FREECAD_OPENSW_ADDON` 指定插件目录。
 
-原始外观试验可通过 `SWVIEW_SOURCE_APPEARANCE=1 ./bin/swview 文件.SLDASM` 启用，提取源颜色及材料信息并生成 glTF。范围与实际渲染结果见 [APPEARANCE](docs/APPEARANCE.md)。
+SW 输入默认提取源颜色及材料信息并生成 glTF；设置 `SWVIEW_SOURCE_APPEARANCE=0` 可关闭原始外观提取。范围与实际渲染结果见 [APPEARANCE](docs/APPEARANCE.md)。
 
 ## 构建与打包
 
@@ -47,6 +47,7 @@ Debian 包使用 sid 环境构建，兼容范围由其实际 libc/VTK/OCCT 依�
 - [项目现状](docs/PROJECT_STATUS.md)记录已完成能力、当前验证与后续事项。
 - [迁移记录](docs/MIGRATION.md)记录来源、目录对应和版本基线。
 - [开发约定](AGENTS.md)说明源码入口、构建产物和验证范围。
+- [中文界面](docs/LOCALIZATION.md)说明汉化范围、字体依赖和脚本兼容性。
 - [上游 README](docs/UPSTREAM_README.md)、[贡献指南](CONTRIBUTING.md)和 [AI 使用政策](AI_POLICY.md)保留在源码中。
 - `docs/HANDOVER.md` 和 `docs/TAKEOVER.md` 保留历史交接内容，当前状态以本页及项目现状文档为准。
 

@@ -15,6 +15,7 @@ DEPENDS
   VTK::RenderingVolumeOpenGL2
   f3d::vtkext
 PRIVATE_DEPENDS
+  VTK::FiltersCore
   VTK::CommonExecutionModel
   VTK::FiltersGeneral
   VTK::FiltersGeometry

@@ -16,7 +16,7 @@
 ## 2. 安装
 
 ```bash
-sudo pacman -U f3d-clip-4.0.1-2-x86_64.pkg.tar.zst
+sudo pacman -U f3d-clip-4.0.1-3-x86_64.pkg.tar.zst
 ```
 
 - 安装到 `/opt/f3d-clip`，命令为 `f3d-clip`、`stepview`、`swview`
@@ -42,20 +42,20 @@ swview 零件.SLDPRT
 swview 装配体.SLDASM
 ```
 
-源码工作树提供原始外观试验：
+源码工作树默认提取原始外观：
 
 ```bash
-SWVIEW_SOURCE_APPEARANCE=1 ./bin/swview 装配体.SLDASM \
+./bin/swview 装配体.SLDASM \
   --hdri-ambient --ambient-occlusion --tone-mapping --anti-aliasing=fxaa
 ```
 
-该模式提取体级原色、透明度和材料元数据，随 glTF 输出 `sw.appearance.json`。面级外观、实例覆盖与贴图尚未完整恢复，范围及样件结果见 [APPEARANCE](APPEARANCE.md)。
+设置 `SWVIEW_SOURCE_APPEARANCE=0` 可关闭。默认流程提取体级原色、透明度和材料元数据，随 glTF 输出 `sw.appearance.json`。面级外观、实例覆盖与贴图尚未完整恢复，范围及样件结果见 [APPEARANCE](APPEARANCE.md)。
 
 `swview` 做的事：
 
 1. 用后台 FreeCAD（offscreen）+ 独立的 [FreeCADOpenSW](../../SW/FreeCADOpenSW/README.md) 把 SW 文件转成 FCStd，缓存在 `~/.cache/swview/`；
-2. 实体单件直接交给 `f3d-clip`；
-3. 装配体和纯网格单件经 `sw_to_gltf.py` 导出显示几何与全局位姿，再交给查看器。装配体包含实体时也走此分支，树中保留各零件条目。
+2. 提取可关联的原始体级颜色、透明度和材料元数据；
+3. 单件和装配体经 `sw_to_gltf.py` 导出显示几何、全局位姿及可恢复的材质，再交给查看器。关闭外观提取后，实体单件可直接显示 FCStd，网格和装配继续使用 glTF。
 
 主文件、装配目录内 CAD 文件元数据或转换器代码变化后会生成新几何缓存。显示 helper 或外观开关变化只重建场景缓存。同一几何键由文件锁保护，并发调用只转换一次。缓存命中后直接打开转换产物。
 
@@ -116,28 +116,11 @@ SWVIEW_SOURCE_APPEARANCE=1 ./bin/swview 装配体.SLDASM \
 - 拖拽时剖切位置会同步到偏移量，`[` `]` 可继续微调
 - 剖面只支持 **X / Y / Z 轴向**，不支持任意角度平面
 
-### 距离测量
+### 测量工具
 
-按 `D` 进入测量模式（左下角出现 Measurement 面板）：
+按 `D` 打开右侧测量面板，选择两点距离、三点角度、三点圆、圆边拟合、面平面关系或两对象最小表面距离。支持顶点吸附、替换点、撤销、历史结果、复制与单位换算。暂停或关闭面板保留结果，`Esc` 暂停、Backspace 撤销。
 
-1. 左键单击模型表面 → 放置第一个点（橙色小球）；
-2. 再单击第二处表面 → 两点之间画出橙色连线，面板显示：
-   - `Distance`：两点空间直线距离
-   - `dX / dY / dZ`：三个轴向分量
-3. 第三次单击 → 清掉上一组，从新点开始；
-4. 再按 `D` 退出测量并清除。
-
-数值使用当前加载场景的坐标单位，HUD 提示 `model units (mm for CAD files)`。本项目的 SW 导出 helper 保留 FreeCAD 的毫米数值；其他输入仍需用已知尺寸确认尺度。测量点取自鼠标射线与显示三角面的交点，曲面细分、裁剪及遮挡边界上的结果需要结合模型检查。
-
-脚本 / 命令行也能下点（`measure_point x y z` 用模型坐标），适合出固定截图：
-
-```bash
-f3d-clip 模型.step --scene-hierarchy \
-  --command-script <(printf 'measure\nmeasure_point 10 20 30\nmeasure_point 40 20 30\n') \
-  --output=/tmp/measure.png --resolution=1200,800
-```
-
-可用命令：`measure`（开关）、`measure_point x y z`、`measure_clear`。
+完整操作、计算范围、坐标和精度说明见 [MEASUREMENT](MEASUREMENT.md)。当前结果基于显示网格，圆边使用拟合，Face planes 使用局部三角面法向。实际 CAD 解析几何的精确测量仍需相应几何接口。
 
 ## 5. 命令行
 

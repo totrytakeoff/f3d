@@ -4,7 +4,7 @@ set -euo pipefail
 PKG=/pkg
 OUT=/out
 NAME=f3d-clip
-VERSION=4.0.1-2
+VERSION=4.0.1-3
 rm -rf "$PKG"; mkdir -p "$PKG/DEBIAN" "$OUT"
 cp -a /stage/. "$PKG/"
 chmod 755 "$PKG/usr/bin/f3d-clip" "$PKG/usr/bin/stepview" "$PKG/usr/bin/swview"
@@ -25,8 +25,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: f3d-clip local build <root@localhost>
 Installed-Size: $(du -sk "$PKG" | cut -f1)
-Depends: $DEPS, python3, util-linux
-Recommends: fonts-noto-cjk
+Depends: $DEPS, python3, util-linux, fonts-noto-cjk
 Suggests: freecad
 Description: F3D 3D viewer with clipping plane, selection, hierarchy search and measurement
  F3D 4.0.1 rebuilt from source with local patches:

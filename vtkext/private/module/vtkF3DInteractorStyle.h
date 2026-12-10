@@ -136,6 +136,13 @@ protected:
 
 private:
   /**
+   * Pick the actor under the mouse and select the matching scene hierarchy node.
+   */
+  void PickAndSelect(int x, int y);
+
+  int DownPosition[2] = { -1, -1 };
+
+  /**
    * Temporary up vector to support rolled camera interaction
    */
   double TemporaryUp[3] = { 0, 0, 0 };

@@ -534,6 +534,21 @@ void window_impl::UpdateDynamicOptions()
   renderer->SetLineWidth(opt.render.line_width);
   renderer->SetPointSize(opt.render.point_size);
   renderer->ShowEdge(opt.render.show_edges);
+
+  int clipAxis = -1;
+  if (opt.render.clip.axis == "x")
+  {
+    clipAxis = 0;
+  }
+  else if (opt.render.clip.axis == "y")
+  {
+    clipAxis = 1;
+  }
+  else if (opt.render.clip.axis == "z")
+  {
+    clipAxis = 2;
+  }
+  renderer->SetClipFromOptions(clipAxis, opt.render.clip.offset);
   renderer->ShowTimer(opt.ui.fps);
   renderer->ShowFilename(opt.ui.filename);
   renderer->SetFilenameInfo(opt.ui.filename_info);

@@ -109,6 +109,8 @@ static inline const std::map<std::string_view, std::string_view> LibOptionsNames
   { "display-depth", "render.effect.display_depth" },
   { "dpi-aware", "ui.dpi_aware" },
   { "edges", "render.show_edges" },
+  { "clip-axis", "render.clip.axis" },
+  { "clip-offset", "render.clip.offset" },
   { "emissive-factor", "model.emissive.factor" },
   { "filename", "ui.filename" },
   { "final-shader", "render.effect.final_shader" },

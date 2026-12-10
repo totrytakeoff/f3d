@@ -1001,6 +1001,54 @@ interactor& interactor_impl::initCommands()
     complOptionNames);
 
   this->addCommand(
+    "measure",
+    [&](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "measure");
+      vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(
+        this->Internals->Window.GetRenderWindow()->GetRenderers()->GetFirstRenderer());
+      if (!ren)
+      {
+        return;
+      }
+      ren->SetMeasuring(!ren->GetMeasuring());
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "measure", "toggle surface distance measurement, click two points" });
+
+  this->addCommand(
+    "measure_point",
+    [&](const std::vector<std::string>& args)
+    {
+      check_args(args, 3, "measure_point");
+      vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(
+        this->Internals->Window.GetRenderWindow()->GetRenderers()->GetFirstRenderer());
+      if (!ren)
+      {
+        return;
+      }
+      ren->AddMeasurePoint(std::stod(args[0]), std::stod(args[1]), std::stod(args[2]));
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "measure_point x y z", "add a measurement point at model coordinates" });
+
+  this->addCommand(
+    "measure_clear",
+    [&](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "measure_clear");
+      vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(
+        this->Internals->Window.GetRenderWindow()->GetRenderers()->GetFirstRenderer());
+      if (!ren)
+      {
+        return;
+      }
+      ren->ClearMeasurement();
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "measure_clear", "clear measurement points" });
+
+  this->addCommand(
     "cycle",
     [&](const std::vector<std::string>& args)
     {
@@ -1688,6 +1736,15 @@ interactor& interactor_impl::initBindings()
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "Q"}, .Commands = {"toggle render.effect.ambient_occlusion"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Ambient occlusion", std::cref(opts.render.effect.ambient_occlusion)), .Type = f3d::interactor::BindingType::TOGGLE});
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "A"}, .Commands = {"cycle render.effect.antialiasing.mode"},.Group = "Scene", .DocCallback = std::bind(docStr, "Anti-aliasing", std::cref(opts.render.effect.antialiasing.mode)), .Type = f3d::interactor::BindingType::CYCLIC});
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "T"}, .Commands = {"toggle render.effect.tone_mapping"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Toggle tone mapping", std::cref(opts.render.effect.tone_mapping)), .Type = f3d::interactor::BindingType::TOGGLE});
+  this->addBinding(BindingParam{.Bind = {mod_t::NONE, "C"}, .Commands = {"cycle render.clip.axis"}, .Group = "Scene", .DocCallback = std::bind(docStr, "Clipping axis", std::cref(opts.render.clip.axis)), .Type = f3d::interactor::BindingType::CYCLIC});
+  this->addBinding(BindingParam{.Bind = {mod_t::NONE, "Bracketright"}, .Commands = {"increase render.clip.offset"}, .Group = "Scene", .DocCallback = std::bind(docDbl, "Clipping offset", std::cref(opts.render.clip.offset)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
+  this->addBinding(BindingParam{.Bind = {mod_t::NONE, "Bracketleft"}, .Commands = {"decrease render.clip.offset"}, .Group = "Scene", .DocCallback = std::bind(docDbl, "Clipping offset", std::cref(opts.render.clip.offset)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
+  this->addBinding({.Bind = {mod_t::NONE, "D"}, .Commands = {"measure"}, .Group = "Scene", .DocCallback = [this]()
+  {
+    vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(
+      this->Internals->Window.GetRenderWindow()->GetRenderers()->GetFirstRenderer());
+    return std::pair(std::string("Measure distance"), std::string(ren && ren->GetMeasuring() ? "ON" : "OFF"));
+  }, .Type = f3d::interactor::BindingType::TOGGLE, .Notify = true});
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "E"}, .Commands = {"toggle render.show_edges"},.Group = "Scene", .DocCallback = std::bind(docTglOpt, "Toggle edges display", std::cref(opts.render.show_edges)), .Type = f3d::interactor::BindingType::TOGGLE});
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "X"}, .Commands = {"toggle ui.axis"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Toggle axes display", std::cref(opts.ui.axis)), .Type = f3d::interactor::BindingType::TOGGLE});
   this->addBinding(BindingParam{.Bind = {mod_t::NONE, "G"}, .Commands = {"toggle render.grid.enable"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Toggle grid display", std::cref(opts.render.grid.enable)), .Type = f3d::interactor::BindingType::TOGGLE});

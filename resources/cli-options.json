@@ -298,6 +298,16 @@
           "implicitValue": "1"
         },
         {
+          "longName": "clip-axis",
+          "helpText": "Clipping plane axis",
+          "valueHelper": "<none|x|y|z>"
+        },
+        {
+          "longName": "clip-offset",
+          "helpText": "Clipping plane offset relative to scene bounds",
+          "valueHelper": "<double>"
+        },
+        {
           "longName": "armature",
           "helpText": "Enable armature visualization",
           "valueHelper": "<bool>",

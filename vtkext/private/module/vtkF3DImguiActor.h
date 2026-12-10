@@ -65,6 +65,7 @@ private:
    * Render the scene hierarchy UI widget
    */
   void RenderSceneHierarchy(vtkOpenGLRenderWindow* renWin) override;
+  void RenderMeasurement(vtkOpenGLRenderWindow* renWin) override;
 
   /**
    * Render the filename UI widget
@@ -120,6 +121,11 @@ private:
 private:
   vtkF3DImguiActor(const vtkF3DImguiActor&) = delete;
   void operator=(const vtkF3DImguiActor&) = delete;
+
+  /**
+   * Filter text for the scene hierarchy widget
+   */
+  char SceneHierarchyFilter[128] = { 0 };
 
   /**
    * Render the text as a grey badge with the provided alpha value

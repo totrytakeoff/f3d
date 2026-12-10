@@ -183,6 +183,9 @@ vtkStandardNewMacro(vtkF3DCollapseOnLoadVisitor);
 //----------------------------------------------------------------------------
 struct vtkF3DMetaImporter::Internals
 {
+  int SelectedImporterIndex = -1;
+  int SelectedNodeId = -1;
+  bool Isolated = false;
   // Actors related vectors
   std::vector<vtkF3DMetaImporter::ColoringStruct> ColoringActorsAndMappers;
   std::vector<vtkF3DMetaImporter::NormalGlyphsStruct> NormalGlyphsActorsAndMappers;
@@ -355,6 +358,49 @@ bool vtkF3DMetaImporter::SetNodeVisibility(int nodeId, bool visible)
 }
 
 //----------------------------------------------------------------------------
+//----------------------------------------------------------------------------
+void vtkF3DMetaImporter::SetSelectedNode(int importerIndex, int assemblyNodeId)
+{
+  this->Pimpl->SelectedImporterIndex = importerIndex;
+  this->Pimpl->SelectedNodeId = assemblyNodeId;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DMetaImporter::GetSelectedNode(int& importerIndex, int& assemblyNodeId) const
+{
+  importerIndex = this->Pimpl->SelectedImporterIndex;
+  assemblyNodeId = this->Pimpl->SelectedNodeId;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DMetaImporter::ToggleIsolateSelection()
+{
+  if (this->Pimpl->SelectedImporterIndex < 0 || this->Pimpl->SelectedNodeId < 0 ||
+    this->Pimpl->SelectedImporterIndex >= static_cast<int>(this->Pimpl->Importers.size()))
+  {
+    return false;
+  }
+
+  const bool isolate = !this->Pimpl->Isolated;
+
+  for (auto& info : this->Pimpl->Importers)
+  {
+    ::SetSubtreeVisibility(info.DataAssembly, info.DataAssembly->GetRootNode(),
+      info.Importer->GetImportedActors(), !isolate);
+  }
+
+  if (isolate)
+  {
+    const vtkF3DMetaImporter::ImporterInfo& info =
+      this->Pimpl->Importers[this->Pimpl->SelectedImporterIndex];
+    ::SetSubtreeVisibility(
+      info.DataAssembly, this->Pimpl->SelectedNodeId, info.Importer->GetImportedActors(), true);
+  }
+
+  this->Pimpl->Isolated = isolate;
+  return true;
+}
+
 void vtkF3DMetaImporter::SetAssemblyNodeVisibility(
   int importerIndex, int assemblyNodeId, bool visible)
 {

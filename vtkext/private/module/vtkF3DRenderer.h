@@ -20,6 +20,12 @@
 #include <vtkCallbackCommand.h>
 #include <vtkLight.h>
 #include <vtkOpenGLRenderer.h>
+#include <vtkImplicitPlaneRepresentation.h>
+#include <vtkImplicitPlaneWidget2.h>
+#include <vtkPlane.h>
+#include <vtkPlaneCollection.h>
+#include <vtkSmartPointer.h>
+#include <vector>
 #include <vtkVersion.h>
 
 #include <array>
@@ -127,6 +133,38 @@ public:
   void ShowSceneHierarchy(bool show);
   void ShowNotification(bool show);
   void ShowBindings(bool show);
+  ///@}
+
+  ///@{
+  /**
+   * Set the clipping plane. axis is -1 for disabled, 0 for X, 1 for Y, 2 for Z.
+   * offset is relative to the scene bounds along the axis, in [-1, 1].
+   */
+  void SetClipAxis(int axis);
+  void SetClipOffset(double offset);
+
+  /**
+   * Apply clipping options coming from libf3d options, ignoring values that did not change
+   * so that interactive dragging of the clipping plane is not overridden.
+   */
+  void SetClipFromOptions(int axis, double offset);
+
+  /**
+   * Update the visual highlight and optionally move the camera to the current selection.
+   */
+  void UpdateSelection(bool zoom);
+
+  /**
+   * Measurement mode: two clicks on the model surface display the distance between them.
+   * AddMeasurePoint starts a new measurement once two points are already set.
+   */
+  void SetMeasuring(bool measuring);
+  bool GetMeasuring() const;
+  void AddMeasurePoint(double x, double y, double z);
+  void ClearMeasurement();
+  int GetMeasurePointCount() const;
+  double GetMeasureDistance() const;
+  void GetMeasurePoint(int index, double point[3]) const;
   ///@}
 
   using vtkOpenGLRenderer::SetBackground;
@@ -850,6 +888,35 @@ private:
   bool AxesGridVisible = false;
 #endif
   std::optional<bool> EdgeVisible;
+
+  int ClipAxis = -1;
+  double ClipOffset = 0.0;
+  int LastOptionClipAxis = -1;
+  double LastOptionClipOffset = 0.0;
+  vtkNew<vtkPlane> ClipPlane;
+  vtkNew<vtkPlaneCollection> ClipPlanes;
+  vtkNew<vtkImplicitPlaneWidget2> ClipWidget;
+  vtkNew<vtkImplicitPlaneRepresentation> ClipRep;
+  vtkNew<vtkCallbackCommand> ClipWidgetCallback;
+  bool ClipWidgetInitialized = false;
+  void ApplyClipping();
+  void EnsureClipWidget();
+  void OnClipWidgetInteraction();
+
+  struct SelectionEntry
+  {
+    vtkSmartPointer<vtkActor> Actor;
+    double Color[3];
+  };
+  std::vector<SelectionEntry> SelectedEntries;
+  std::vector<vtkSmartPointer<vtkActor>> SelectionOutlines;
+
+  bool Measuring = false;
+  std::vector<std::array<double, 3>> MeasurePoints;
+  std::vector<vtkSmartPointer<vtkActor>> MeasureActors;
+  void ClearMeasurementActors();
+  void ClearSelectionHighlight();
+  void ZoomToActors(const std::vector<vtkActor*>& actors);
   bool TimerVisible = false;
   bool FilenameVisible = false;
   bool MetaDataVisible = false;

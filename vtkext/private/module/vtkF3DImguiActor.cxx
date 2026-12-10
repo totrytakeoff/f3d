@@ -41,11 +41,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdint>
 #include <functional>
 #include <iomanip>
+#include <memory>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -105,6 +108,22 @@ public:
     this->ImporterId = index;
   }
 
+  void SetMatches(std::shared_ptr<const std::set<int>> matches)
+  {
+    this->Matches = std::move(matches);
+  }
+
+  void SetScrollTarget(int importerId, int nodeId)
+  {
+    this->ScrollImporterId = importerId;
+    this->ScrollNodeId = nodeId;
+  }
+
+  void SetSelectionFromTreeFlag(bool* flag)
+  {
+    this->SelectionFromTree = flag;
+  }
+
 protected:
   void EndSubTree(int vtkNotUsed(nodeid)) override
   {
@@ -118,6 +137,12 @@ protected:
 
   void Visit(int nodeid) override
   {
+    if (this->Matches && this->Matches->find(nodeid) == this->Matches->end())
+    {
+      this->CurrentNodeOpened = false;
+      return;
+    }
+
     int flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_DrawLinesToNodes;
 
     if (!this->GetAssembly()->GetAttributeOrDefault(nodeid, "f3d_collapsed", 0))
@@ -141,8 +166,23 @@ protected:
     // get the current visibility state
     bool visible = (this->GetAssembly()->GetAttributeOrDefault(nodeid, "f3d_visible", 1) != 0);
 
+    int selectedImporter = -1;
+    int selectedNode = -1;
+    this->MetaImporter->GetSelectedNode(selectedImporter, selectedNode);
+    const bool sameImporter = (this->ImporterId == selectedImporter && selectedNode >= 0);
+    bool selected = (sameImporter && selectedNode == nodeid);
+    bool selectedThroughCollapsedRow = false;
+    if (!selected && sameImporter && !this->CurrentNodeOpened &&
+      this->IsAncestorOf(nodeid, selectedNode))
+    {
+      // The selected node is hidden below a collapsed row: highlight the row
+      // that stands for it so a pick in the 3D view still shows up in the tree.
+      selected = true;
+      selectedThroughCollapsedRow = true;
+    }
+
     ImGui::PushID(uuid);
-    if (ImGui::Checkbox(vtkF3DMetaImporter::GetNodeLabel(this->GetAssembly(), nodeid), &visible))
+    if (ImGui::Checkbox("##visible", &visible))
     {
       // if the checkbox is toggled, the whole subtree is updated
       this->MetaImporter->SetAssemblyNodeVisibility(this->ImporterId, nodeid, visible);
@@ -151,15 +191,75 @@ protected:
         vtkF3DUserEvents::SceneHierarchyChangedEvent, nullptr);
     }
 
+    ImGui::SameLine(0.0f, 2.0f);
+    if (selected)
+    {
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.55f, 0.1f, 1.0f));
+    }
+
+    if (ImGui::Selectable(vtkF3DMetaImporter::GetNodeLabel(this->GetAssembly(), nodeid),
+          selected, ImGuiSelectableFlags_AllowDoubleClick))
+    {
+      if (this->SelectionFromTree)
+      {
+        *this->SelectionFromTree = true;
+      }
+      this->MetaImporter->SetSelectedNode(this->ImporterId, nodeid);
+
+      vtkF3DRenderer* renderer =
+        vtkF3DRenderer::SafeDownCast(this->RenderWindow->GetRenderers()->GetFirstRenderer());
+      if (renderer)
+      {
+        renderer->UpdateSelection(true);
+      }
+
+      // double-click isolates the selected subtree, double-click again restores everything
+      if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+      {
+        this->MetaImporter->ToggleIsolateSelection();
+        this->RenderWindow->GetInteractor()->InvokeEvent(
+          vtkF3DUserEvents::SceneHierarchyChangedEvent, nullptr);
+      }
+    }
+
+    if (this->ImporterId == this->ScrollImporterId &&
+      (nodeid == this->ScrollNodeId || selectedThroughCollapsedRow))
+    {
+      // Reveal rows that were selected from the 3D view.
+      ImGui::SetScrollHereY(0.5f);
+    }
+
+    if (selected)
+    {
+      ImGui::PopStyleColor();
+    }
+
     ImGui::PopID();
     ImGui::PopStyleVar();
   }
 
 private:
+  bool IsAncestorOf(int ancestorId, int nodeId)
+  {
+    for (int cur = this->GetAssembly()->GetParent(nodeId); cur >= 0;
+         cur = this->GetAssembly()->GetParent(cur))
+    {
+      if (cur == ancestorId)
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  std::shared_ptr<const std::set<int>> Matches;
   bool CurrentNodeOpened = true;
   vtkOpenGLRenderWindow* RenderWindow = nullptr;
   vtkF3DMetaImporter* MetaImporter = nullptr;
   int ImporterId = -1;
+  int ScrollImporterId = -1;
+  int ScrollNodeId = -1;
+  bool* SelectionFromTree = nullptr;
 };
 vtkStandardNewMacro(vtkF3DRenderDataAssemblyVisitor);
 
@@ -423,11 +523,15 @@ struct vtkF3DImguiActor::Internals
   };
 
   std::array<char, 256> SearchFilter = {};
+  int LastSelectedImporter = -1;
+  int LastSelectedNode = -1;
   SearchMode CurrentSearchMode = SearchMode::Description;
   bool SearchFocusRequested = false;
   float CheatSheetWidth = 0.f;
   std::map<std::string, ImFont*> ExtraFonts;
   std::string ClipboardText;
+  bool ScrollToSelection = false;
+  bool SelectionFromTree = false;
 };
 
 namespace
@@ -626,22 +730,128 @@ void vtkF3DImguiActor::RenderSceneHierarchy(vtkOpenGLRenderWindow* renWin)
 
   ImGui::Begin("Scene Hierarchy", nullptr, flags);
 
+  ImGui::SetNextItemWidth(-1.f);
+  ImGui::InputTextWithHint(
+    "##hierarchy_filter", "Search...", this->SceneHierarchyFilter, IM_ARRAYSIZE(this->SceneHierarchyFilter));
+
   vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(renWin->GetRenderers()->GetFirstRenderer());
   assert(ren != nullptr);
 
   vtkF3DMetaImporter* importer = ren->GetMetaImporter();
   assert(importer != nullptr);
 
+  int selectedImporter = -1;
+  int selectedNode = -1;
+  importer->GetSelectedNode(selectedImporter, selectedNode);
+  if (selectedImporter != this->Pimpl->LastSelectedImporter ||
+    selectedNode != this->Pimpl->LastSelectedNode)
+  {
+    this->Pimpl->LastSelectedImporter = selectedImporter;
+    this->Pimpl->LastSelectedNode = selectedNode;
+    // Only pull the tree to a selection that came from outside the tree itself,
+    // a row clicked in the tree is already visible.
+    this->Pimpl->ScrollToSelection = !this->Pimpl->SelectionFromTree;
+  }
+  this->Pimpl->SelectionFromTree = false;
+  const bool scrollToSelection = this->Pimpl->ScrollToSelection;
+  this->Pimpl->ScrollToSelection = false;
+
   for (int i = 0; i < importer->GetImporterInfoCount(); i++)
   {
     const vtkF3DMetaImporter::ImporterInfo& info = importer->GetImporterInfo(i);
 
+    std::shared_ptr<std::set<int>> matches;
+    if (this->SceneHierarchyFilter[0] != '\0')
+    {
+      matches = std::make_shared<std::set<int>>();
+      std::string needle(this->SceneHierarchyFilter);
+      std::transform(needle.begin(), needle.end(), needle.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      std::function<bool(int)> dfs = [&](int id) -> bool
+      {
+        std::string label = vtkF3DMetaImporter::GetNodeLabel(info.DataAssembly, id);
+        std::transform(label.begin(), label.end(), label.begin(),
+          [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const bool match = label.find(needle) != std::string::npos;
+        bool childMatch = false;
+        for (int child : info.DataAssembly->GetChildNodes(id, false))
+        {
+          childMatch = dfs(child) || childMatch;
+        }
+        if (match || childMatch)
+        {
+          matches->insert(id);
+        }
+        return match || childMatch;
+      };
+      dfs(info.DataAssembly->GetRootNode());
+    }
+
     vtkNew<::vtkF3DRenderDataAssemblyVisitor> visitor;
+    visitor->SetMatches(matches);
     visitor->SetRenderWindow(renWin);
     visitor->SetMetaImporter(importer);
     visitor->SetImporterIndex(i);
+    visitor->SetSelectionFromTreeFlag(&this->Pimpl->SelectionFromTree);
+    if (scrollToSelection)
+    {
+      visitor->SetScrollTarget(selectedImporter, selectedNode);
+    }
 
     info.DataAssembly->Visit(vtkDataAssembly::GetRootNode(), visitor);
+  }
+
+  ImGui::End();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
+{
+  vtkF3DRenderer* ren = vtkF3DRenderer::SafeDownCast(renWin->GetRenderers()->GetFirstRenderer());
+  if (!ren)
+  {
+    return;
+  }
+
+  const int pointCount = ren->GetMeasurePointCount();
+  if (!ren->GetMeasuring() && pointCount == 0)
+  {
+    return;
+  }
+
+  const ImGuiViewport* viewport = ImGui::GetMainViewport();
+  assert(viewport);
+  constexpr float margin = F3DStyle::GetDefaultMargin();
+
+  ImGui::SetNextWindowPos(
+    ImVec2(margin, viewport->WorkSize.y - margin), ImGuiCond_Always, ImVec2(0.f, 1.f));
+  ImGui::SetNextWindowSize(ImVec2(360.f, pointCount >= 2 ? 112.f : 92.f), ImGuiCond_Always);
+
+  const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse |
+    ImGuiWindowFlags_NoBringToFrontOnFocus;
+
+  ImGui::Begin("Measurement", nullptr, flags);
+
+  if (pointCount >= 2)
+  {
+    double p0[3];
+    double p1[3];
+    ren->GetMeasurePoint(0, p0);
+    ren->GetMeasurePoint(1, p1);
+    ImGui::Text("Distance: %.3f", ren->GetMeasureDistance());
+    ImGui::Text("dX %.3f   dY %.3f   dZ %.3f", p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+    ImGui::TextDisabled("model units (mm for CAD files)");
+  }
+  else if (pointCount == 1)
+  {
+    ImGui::Text("Measure: click the second point");
+    ImGui::TextDisabled("D exits, third click restarts");
+  }
+  else
+  {
+    ImGui::Text("Measure: click the first point");
+    ImGui::TextDisabled("D exits");
   }
 
   ImGui::End();

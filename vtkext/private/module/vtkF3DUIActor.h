@@ -317,6 +317,13 @@ protected:
   }
 
   /**
+   * Render the measurement UI widget
+   */
+  virtual void RenderMeasurement(vtkOpenGLRenderWindow*)
+  {
+  }
+
+  /**
    * Render the filename UI widget
    */
   virtual void RenderFileName()

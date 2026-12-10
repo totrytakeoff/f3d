@@ -302,6 +302,9 @@ int vtkF3DUIActor::RenderOverlay(vtkViewport* vp)
     }
   }
 
+  // Measurement is independent of the other overlays.
+  this->RenderMeasurement(renWin);
+
   if (this->ConsoleBadgeEnabled)
   {
     this->RenderConsoleBadge();

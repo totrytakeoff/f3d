@@ -218,6 +218,19 @@ public:
    */
   static const char* GetNodeLabel(const vtkDataAssembly* assembly, int assemblyNodeId);
 
+  /**
+   * Select the node identified by an importer index and an assembly node id.
+   * Use -1, -1 to clear the selection.
+   */
+  void SetSelectedNode(int importerIndex, int assemblyNodeId);
+  void GetSelectedNode(int& importerIndex, int& assemblyNodeId) const;
+
+  /**
+   * Toggle isolation of the selected node subtree.
+   * Return false if no node is selected.
+   */
+  bool ToggleIsolateSelection();
+
   ///@{
   /**
    * Implement vtkImporter animation API by adding animations for each individual importers one

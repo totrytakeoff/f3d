@@ -20,6 +20,13 @@
 
 #include <vtkActor.h>
 #include <vtkActorCollection.h>
+#include <vtkDataAssembly.h>
+#include <vtkImplicitPlaneRepresentation.h>
+#include <vtkImplicitPlaneWidget2.h>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
 #include <vtkAxesActor.h>
 #include <vtkBoundingBox.h>
 #include <vtkCamera.h>
@@ -36,6 +43,12 @@
 #include <vtkImageData.h>
 #include <vtkImageReader2.h>
 #include <vtkImageReader2Factory.h>
+#include <vtkOutlineFilter.h>
+#include <vtkPolyDataMapper.h>
+#include <vtkLineSource.h>
+#include <vtkProperty.h>
+#include <vtkSphereSource.h>
+#include <vtkTubeFilter.h>
 #include <vtkLight.h>
 #include <vtkLightCollection.h>
 #include <vtkMath.h>
@@ -2111,6 +2124,448 @@ void vtkF3DRenderer::ShowBindings(bool show)
 }
 
 //----------------------------------------------------------------------------
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetClipAxis(int axis)
+{
+  if (this->ClipAxis != axis)
+  {
+    this->ClipAxis = axis;
+    this->ApplyClipping();
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetClipOffset(double offset)
+{
+  if (this->ClipOffset != offset)
+  {
+    this->ClipOffset = offset;
+    this->ApplyClipping();
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetClipFromOptions(int axis, double offset)
+{
+  if (this->LastOptionClipAxis == axis && this->LastOptionClipOffset == offset)
+  {
+    return;
+  }
+  this->LastOptionClipAxis = axis;
+  this->LastOptionClipOffset = offset;
+
+  this->ClipAxis = axis;
+  this->ClipOffset = offset;
+  this->ApplyClipping();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::EnsureClipWidget()
+{
+  if (this->ClipWidgetInitialized)
+  {
+    return;
+  }
+
+  vtkRenderWindow* renWin = this->GetRenderWindow();
+  vtkRenderWindowInteractor* iren = renWin ? renWin->GetInteractor() : nullptr;
+  if (!iren)
+  {
+    return;
+  }
+
+  this->ClipRep->SetPlaceFactor(1.0);
+  this->ClipRep->SetOutlineTranslation(false);
+  this->ClipRep->SetScaleEnabled(false);
+  this->ClipRep->SetDrawPlane(true);
+  this->ClipRep->SetDrawOutline(true);
+  this->ClipRep->SetTubing(false);
+
+  this->ClipWidget->SetInteractor(iren);
+  this->ClipWidget->SetRepresentation(this->ClipRep);
+
+  this->ClipWidgetCallback->SetClientData(this);
+  this->ClipWidgetCallback->SetCallback(
+    [](vtkObject*, unsigned long, void* clientData, void*)
+    {
+      static_cast<vtkF3DRenderer*>(clientData)->OnClipWidgetInteraction();
+    });
+  this->ClipWidget->AddObserver(vtkCommand::InteractionEvent, this->ClipWidgetCallback);
+
+  this->ClipWidgetInitialized = true;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::OnClipWidgetInteraction()
+{
+  if (this->ClipAxis < 0 || this->ClipAxis > 2)
+  {
+    return;
+  }
+
+  vtkNew<vtkPlane> plane;
+  this->ClipRep->GetPlane(plane);
+
+  double bounds[6];
+  this->ComputeVisiblePropBounds(bounds);
+  const double half = 0.5 * (bounds[2 * this->ClipAxis + 1] - bounds[2 * this->ClipAxis]);
+  if (half > 0.0)
+  {
+    double origin[3];
+    plane->GetOrigin(origin);
+    this->ClipOffset = (origin[this->ClipAxis] -
+                         0.5 * (bounds[2 * this->ClipAxis] + bounds[2 * this->ClipAxis + 1])) /
+      half;
+  }
+  this->ApplyClipping();
+  this->GetRenderWindow()->Render();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ApplyClipping()
+{
+  vtkActorCollection* actors = this->GetActors();
+  if (!actors)
+  {
+    return;
+  }
+
+  if (this->ClipAxis < 0 || this->ClipAxis > 2)
+  {
+    if (this->ClipWidgetInitialized)
+    {
+      this->ClipWidget->SetEnabled(false);
+    }
+    actors->InitTraversal();
+    while (vtkActor* actor = actors->GetNextActor())
+    {
+      if (actor->GetMapper())
+      {
+        actor->GetMapper()->RemoveAllClippingPlanes();
+      }
+    }
+    return;
+  }
+
+  double bounds[6];
+  this->ComputeVisiblePropBounds(bounds);
+  if (bounds[0] > bounds[1])
+  {
+    return;
+  }
+
+  const double halfExtent = 0.5 * (bounds[2 * this->ClipAxis + 1] - bounds[2 * this->ClipAxis]);
+  double normal[3] = { 0.0, 0.0, 0.0 };
+  normal[this->ClipAxis] = 1.0;
+  double origin[3] = { 0.5 * (bounds[0] + bounds[1]), 0.5 * (bounds[2] + bounds[3]),
+    0.5 * (bounds[4] + bounds[5]) };
+  origin[this->ClipAxis] += this->ClipOffset * halfExtent;
+
+  this->ClipPlane->SetNormal(normal);
+  this->ClipPlane->SetOrigin(origin);
+  this->ClipPlanes->RemoveAllItems();
+  this->ClipPlanes->AddItem(this->ClipPlane);
+
+  actors->InitTraversal();
+  while (vtkActor* actor = actors->GetNextActor())
+  {
+    if (vtkMapper* mapper = actor->GetMapper())
+    {
+      mapper->SetClippingPlanes(this->ClipPlanes);
+    }
+  }
+
+  this->EnsureClipWidget();
+  if (this->ClipWidgetInitialized)
+  {
+    this->ClipRep->SetNormal(normal);
+    this->ClipRep->SetOrigin(origin);
+    if (!this->ClipWidget->GetEnabled())
+    {
+      // PlaceWidget computes the widget bounds from the scene, it must run before enabling
+      this->ClipRep->PlaceWidget(bounds);
+      this->ClipRep->SetNormal(normal);
+      this->ClipRep->SetOrigin(origin);
+    }
+    this->ClipWidget->SetEnabled(true);
+  }
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ClearSelectionHighlight()
+{
+  for (auto& entry : this->SelectedEntries)
+  {
+    if (entry.Actor)
+    {
+      entry.Actor->GetProperty()->SetColor(entry.Color);
+    }
+  }
+  this->SelectedEntries.clear();
+
+  for (auto& outline : this->SelectionOutlines)
+  {
+    this->RemoveActor(outline);
+  }
+  this->SelectionOutlines.clear();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ClearMeasurementActors()
+{
+  for (auto& actor : this->MeasureActors)
+  {
+    this->RemoveActor(actor);
+  }
+  this->MeasureActors.clear();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetMeasuring(bool measuring)
+{
+  this->Measuring = measuring;
+  if (!measuring)
+  {
+    this->ClearMeasurement();
+  }
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::GetMeasuring() const
+{
+  return this->Measuring;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ClearMeasurement()
+{
+  this->MeasurePoints.clear();
+  this->ClearMeasurementActors();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::AddMeasurePoint(double x, double y, double z)
+{
+  // A third click starts a new measurement.
+  if (this->MeasurePoints.size() >= 2)
+  {
+    this->ClearMeasurement();
+  }
+  this->MeasurePoints.push_back({ x, y, z });
+
+  // Marker size follows the model size so it stays visible at any zoom level.
+  double bounds[6];
+  this->ComputeVisiblePropBounds(bounds);
+  double radius = 1.0;
+  if (bounds[0] <= bounds[1])
+  {
+    const double dx = bounds[1] - bounds[0];
+    const double dy = bounds[3] - bounds[2];
+    const double dz = bounds[5] - bounds[4];
+    const double diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (diag > 0.0)
+    {
+      radius = diag * 0.008;
+    }
+  }
+
+  vtkNew<vtkSphereSource> sphere;
+  sphere->SetCenter(x, y, z);
+  sphere->SetRadius(radius);
+  sphere->SetThetaResolution(24);
+  sphere->SetPhiResolution(16);
+  vtkNew<vtkPolyDataMapper> markerMapper;
+  markerMapper->SetInputConnection(sphere->GetOutputPort());
+  vtkNew<vtkActor> marker;
+  marker->SetMapper(markerMapper);
+  marker->GetProperty()->SetColor(1.0, 0.55, 0.1);
+  marker->GetProperty()->LightingOff();
+  this->AddActor(marker);
+  this->MeasureActors.push_back(marker);
+
+  if (this->MeasurePoints.size() == 2)
+  {
+    vtkNew<vtkLineSource> line;
+    line->SetPoint1(this->MeasurePoints[0].data());
+    line->SetPoint2(this->MeasurePoints[1].data());
+    vtkNew<vtkTubeFilter> tube;
+    tube->SetInputConnection(line->GetOutputPort());
+    tube->SetRadius(radius * 0.45);
+    tube->SetNumberOfSides(12);
+    vtkNew<vtkPolyDataMapper> lineMapper;
+    lineMapper->SetInputConnection(tube->GetOutputPort());
+    vtkNew<vtkActor> lineActor;
+    lineActor->SetMapper(lineMapper);
+    lineActor->GetProperty()->SetColor(1.0, 0.55, 0.1);
+    lineActor->GetProperty()->LightingOff();
+    this->AddActor(lineActor);
+    this->MeasureActors.push_back(lineActor);
+  }
+}
+
+//----------------------------------------------------------------------------
+int vtkF3DRenderer::GetMeasurePointCount() const
+{
+  return static_cast<int>(this->MeasurePoints.size());
+}
+
+//----------------------------------------------------------------------------
+double vtkF3DRenderer::GetMeasureDistance() const
+{
+  if (this->MeasurePoints.size() < 2)
+  {
+    return -1.0;
+  }
+  double delta[3];
+  vtkMath::Subtract(this->MeasurePoints[1].data(), this->MeasurePoints[0].data(), delta);
+  return vtkMath::Norm(delta);
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::GetMeasurePoint(int index, double point[3]) const
+{
+  if (index < 0 || index >= static_cast<int>(this->MeasurePoints.size()))
+  {
+    return;
+  }
+  point[0] = this->MeasurePoints[index][0];
+  point[1] = this->MeasurePoints[index][1];
+  point[2] = this->MeasurePoints[index][2];
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ZoomToActors(const std::vector<vtkActor*>& actors)
+{
+  double bounds[6] = { VTK_DOUBLE_MAX, VTK_DOUBLE_MIN, VTK_DOUBLE_MAX, VTK_DOUBLE_MIN,
+    VTK_DOUBLE_MAX, VTK_DOUBLE_MIN };
+  for (vtkActor* actor : actors)
+  {
+    if (!actor)
+    {
+      continue;
+    }
+    double ab[6];
+    actor->GetBounds(ab);
+    if (ab[0] > ab[1])
+    {
+      continue;
+    }
+    bounds[0] = std::min(bounds[0], ab[0]);
+    bounds[1] = std::max(bounds[1], ab[1]);
+    bounds[2] = std::min(bounds[2], ab[2]);
+    bounds[3] = std::max(bounds[3], ab[3]);
+    bounds[4] = std::min(bounds[4], ab[4]);
+    bounds[5] = std::max(bounds[5], ab[5]);
+  }
+  if (bounds[0] > bounds[1])
+  {
+    return;
+  }
+
+  const double center[3] = { 0.5 * (bounds[0] + bounds[1]), 0.5 * (bounds[2] + bounds[3]),
+    0.5 * (bounds[4] + bounds[5]) };
+  const double dx = bounds[1] - bounds[0];
+  const double dy = bounds[3] - bounds[2];
+  const double dz = bounds[5] - bounds[4];
+  const double diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+
+  vtkCamera* camera = this->GetActiveCamera();
+  double dir[3];
+  camera->GetDirectionOfProjection(dir);
+  const double viewAngle = camera->GetViewAngle() * vtkMath::Pi() / 180.0;
+  const double distance = 0.75 * diag / std::tan(0.5 * viewAngle);
+
+  camera->SetFocalPoint(center);
+  camera->SetPosition(center[0] - dir[0] * distance, center[1] - dir[1] * distance,
+    center[2] - dir[2] * distance);
+  this->ResetCameraClippingRange();
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::UpdateSelection(bool zoom)
+{
+  if (!this->Importer)
+  {
+    return;
+  }
+
+  int selectedImporter = -1;
+  int selectedNode = -1;
+  this->Importer->GetSelectedNode(selectedImporter, selectedNode);
+
+  std::vector<vtkActor*> actors;
+  if (selectedImporter >= 0 && selectedNode >= 0 &&
+    selectedImporter < this->Importer->GetImporterInfoCount())
+  {
+    const vtkF3DMetaImporter::ImporterInfo& info =
+      this->Importer->GetImporterInfo(selectedImporter);
+    vtkActorCollection* collection = info.Importer->GetImportedActors();
+    vtkDataAssembly* assembly = info.DataAssembly;
+    std::function<void(int)> walk = [&](int nodeId)
+    {
+      const int flatActorId = assembly->GetAttributeOrDefault(nodeId, "flat_actor_id", -1);
+      if (flatActorId >= 0 && collection && flatActorId < collection->GetNumberOfItems())
+      {
+        if (vtkActor* actor = vtkActor::SafeDownCast(collection->GetItemAsObject(flatActorId)))
+        {
+          actors.push_back(actor);
+        }
+      }
+      for (int child : assembly->GetChildNodes(nodeId, false))
+      {
+        walk(child);
+      }
+    };
+    walk(selectedNode);
+  }
+
+  bool same = actors.size() == this->SelectedEntries.size();
+  for (size_t i = 0; same && i < actors.size(); ++i)
+  {
+    same = this->SelectedEntries[i].Actor == actors[i];
+  }
+
+  if (!same)
+  {
+    this->ClearSelectionHighlight();
+    for (vtkActor* actor : actors)
+    {
+      double color[3];
+      actor->GetProperty()->GetColor(color);
+      this->SelectedEntries.push_back(SelectionEntry{ vtkSmartPointer<vtkActor>(actor),
+        { color[0], color[1], color[2] } });
+      actor->GetProperty()->SetColor(1.0, 0.55, 0.1);
+
+      // orange outline so the selection stays visible whatever the material is
+      if (actor->GetMapper() && actor->GetMapper()->GetInputConnection(0, 0))
+      {
+        vtkNew<vtkOutlineFilter> outline;
+        outline->SetInputConnection(actor->GetMapper()->GetInputConnection(0, 0));
+        outline->Update();
+
+        vtkNew<vtkPolyDataMapper> outlineMapper;
+        outlineMapper->SetInputConnection(outline->GetOutputPort());
+
+        vtkNew<vtkActor> outlineActor;
+        outlineActor->SetMapper(outlineMapper);
+        outlineActor->GetProperty()->SetColor(1.0, 0.55, 0.1);
+        outlineActor->GetProperty()->SetLineWidth(3.0);
+        outlineActor->GetProperty()->LightingOff();
+        outlineActor->SetUserMatrix(actor->GetMatrix());
+
+        this->AddActor(outlineActor);
+        this->SelectionOutlines.push_back(outlineActor);
+      }
+    }
+  }
+
+  if (zoom && !actors.empty())
+  {
+    this->ZoomToActors(actors);
+  }
+}
+
+
 void vtkF3DRenderer::ShowEdge(const std::optional<bool>& show)
 {
   if (this->EdgeVisible != show)
@@ -2199,6 +2654,30 @@ void vtkF3DRenderer::SetInteractionStyle(const std::string& style)
 void vtkF3DRenderer::UpdateActors()
 {
   assert(this->Importer);
+
+  // Float the measurement markers slightly toward the camera so a marker centred
+  // on the surface is not half buried inside the model.
+  if (!this->MeasureActors.empty())
+  {
+    double direction[3];
+    this->GetActiveCamera()->GetDirectionOfProjection(direction);
+    double bounds[6];
+    this->ComputeVisiblePropBounds(bounds);
+    double epsilon = 0.0;
+    if (bounds[0] <= bounds[1])
+    {
+      const double dx = bounds[1] - bounds[0];
+      const double dy = bounds[3] - bounds[2];
+      const double dz = bounds[5] - bounds[4];
+      epsilon = std::sqrt(dx * dx + dy * dy + dz * dz) * 0.002;
+    }
+    vtkNew<vtkTransform> offset;
+    offset->Translate(-direction[0] * epsilon, -direction[1] * epsilon, -direction[2] * epsilon);
+    for (auto& actor : this->MeasureActors)
+    {
+      actor->SetUserMatrix(offset->GetMatrix());
+    }
+  }
 
   // Handle importer changes
   // XXX: Importer only modify itself when adding a new importer,
@@ -2317,6 +2796,8 @@ void vtkF3DRenderer::UpdateActors()
   {
     this->ConfigureGridUsingCurrentActors();
   }
+
+  this->ApplyClipping();
 }
 
 //----------------------------------------------------------------------------

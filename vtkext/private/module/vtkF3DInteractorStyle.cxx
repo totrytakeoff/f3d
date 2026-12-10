@@ -1,13 +1,18 @@
 #include "vtkF3DInteractorStyle.h"
 
 #include "F3DLog.h"
+#include "vtkF3DMetaImporter.h"
 #include "vtkF3DRenderer.h"
 #include "vtkF3DUserEvents.h"
 
+#include <vtkActorCollection.h>
+#include <vtkCellPicker.h>
 #include <vtkCamera.h>
+#include <vtkDataAssembly.h>
 #include <vtkMath.h>
 #include <vtkNew.h>
 #include <vtkObjectFactory.h>
+
 #include <vtkRenderWindow.h>
 #include <vtkRenderWindowInteractor.h>
 #include <vtkRendererCollection.h>
@@ -20,6 +25,9 @@ vtkStandardNewMacro(vtkF3DInteractorStyle);
 //------------------------------------------------------------------------------
 void vtkF3DInteractorStyle::OnLeftButtonDown()
 {
+  this->DownPosition[0] = this->Interactor->GetEventPosition()[0];
+  this->DownPosition[1] = this->Interactor->GetEventPosition()[1];
+
   this->FindPokedRenderer(
     this->Interactor->GetEventPosition()[0], this->Interactor->GetEventPosition()[1]);
   assert(this->CurrentRenderer != nullptr);
@@ -39,8 +47,119 @@ void vtkF3DInteractorStyle::OnLeftButtonDown()
 }
 
 //------------------------------------------------------------------------------
+//------------------------------------------------------------------------------
+void vtkF3DInteractorStyle::PickAndSelect(int x, int y)
+{
+  vtkF3DRenderer* renderer = vtkF3DRenderer::SafeDownCast(this->CurrentRenderer);
+  if (!renderer)
+  {
+    return;
+  }
+
+  vtkF3DMetaImporter* importer = renderer->GetMetaImporter();
+  if (!importer)
+  {
+    return;
+  }
+
+  // vtkCellPicker intersects the geometry with the view ray. Hardware picking
+  // (vtkPropPicker) comes back empty with F3D's custom render passes, and the
+  // exact hit point is what measurement needs anyway.
+  vtkNew<vtkCellPicker> picker;
+  picker->SetTolerance(0.005);
+  picker->Pick(x, y, 0, this->CurrentRenderer);
+  vtkActor* pickedActor = picker->GetActor();
+
+  if (!pickedActor)
+  {
+    importer->SetSelectedNode(-1, -1);
+    renderer->UpdateSelection(false);
+    this->Interactor->Render();
+    return;
+  }
+
+  // Rendering uses the importer's coloring actors, which are clones of the
+  // actors kept in the actor collections. Map the picked clone back to the
+  // original actor so the flat_actor_id lookup works.
+  vtkActor* modelActor = pickedActor;
+  for (const auto& coloring : importer->GetColoringActorsAndMappers())
+  {
+    if (coloring.Actor == pickedActor)
+    {
+      modelActor = coloring.OriginalActor;
+      break;
+    }
+  }
+
+  for (int i = 0; i < importer->GetImporterInfoCount(); ++i)
+  {
+    const vtkF3DMetaImporter::ImporterInfo& info = importer->GetImporterInfo(i);
+    vtkActorCollection* actors = info.Importer->GetImportedActors();
+    if (!actors)
+    {
+      continue;
+    }
+
+    const int flatActorId = actors->IsItemPresent(modelActor) - 1;
+    if (flatActorId < 0)
+    {
+      continue;
+    }
+
+    if (renderer->GetMeasuring())
+    {
+      double picked[3];
+      picker->GetPickPosition(picked);
+      renderer->AddMeasurePoint(picked[0], picked[1], picked[2]);
+      this->Interactor->Render();
+      return;
+    }
+
+    vtkDataAssembly* assembly = info.DataAssembly;
+    for (int nodeId : assembly->GetChildNodes(assembly->GetRootNode(), true))
+    {
+      if (assembly->GetAttributeOrDefault(nodeId, "flat_actor_id", -1) != flatActorId)
+      {
+        continue;
+      }
+
+      // MetaImporter collapses single-child wrapper nodes on load, so the node
+      // carrying flat_actor_id is normally hidden and the row the scene
+      // hierarchy draws for this actor is its outermost single-child ancestor
+      // that has a label. Select that row so the tree highlights it.
+      int rowNodeId = nodeId;
+      while (true)
+      {
+        const int parent = assembly->GetParent(rowNodeId);
+        if (parent <= 0 || assembly->GetNumberOfChildren(parent) != 1 ||
+          !assembly->HasAttribute(parent, "label"))
+        {
+          break;
+        }
+        rowNodeId = parent;
+      }
+
+      importer->SetSelectedNode(i, rowNodeId);
+      renderer->UpdateSelection(true);
+      this->Interactor->Render();
+      return;
+    }
+  }
+}
+
 void vtkF3DInteractorStyle::OnLeftButtonUp()
 {
+  if (this->State == VTKIS_ROTATE)
+  {
+    const int* pos = this->Interactor->GetEventPosition();
+    const int dx = pos[0] - this->DownPosition[0];
+    const int dy = pos[1] - this->DownPosition[1];
+    if (this->DownPosition[0] >= 0 && dx * dx + dy * dy <= 25)
+    {
+      this->PickAndSelect(pos[0], pos[1]);
+    }
+  }
+
   switch (this->State)
   {
     case VTKIS_PAN:

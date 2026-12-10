@@ -58,24 +58,28 @@ def triangulate(facets, index_fn):
 
 
 class Piece:
-    def __init__(self, name, points, idx):
+    def __init__(self, name, points, idx, material=None):
         self.name = name
         self.points = points  # FreeCAD Vectors in world coordinates
         self.idx = idx
+        self.material = material
 
 
-def collect(obj, placement, stack, out):
+def collect(obj, placement, stack, out, catalog=None, record=None, ordinal=None, body_count=None):
     """Append Part objects for everything visible below obj."""
     if obj is None or obj.Name in stack:
         return
     stack = stack | {obj.Name}
+    if catalog is not None:
+        record = catalog.for_object(obj, record)
 
     type_id = obj.TypeId
     if type_id == "App::Link":
         linked = obj.getLinkedObject()
         if linked is not None:
             before = len(out)
-            collect(linked, placement.multiply(obj.Placement), stack, out)
+            collect(linked, placement.multiply(obj.Placement), stack, out,
+                    catalog, record, ordinal, body_count)
             added = out[before:]
             label = obj.Label or obj.Name
             if added and label:
@@ -88,32 +92,41 @@ def collect(obj, placement, stack, out):
 
     if type_id in ("App::Part", "App::DocumentObjectGroup", "App::LinkGroup"):
         child_placement = placement.multiply(obj.Placement)
-        for child in getattr(obj, "Group", []) or []:
+        children = getattr(obj, "Group", []) or []
+        bodies = [child for child in children if child.TypeId == "PartDesign::Body"]
+        for child in children:
             if getattr(child, "Visibility", True):
-                collect(child, child_placement, stack, out)
+                # Direct conversion preserves source body order. A STEP import
+                # may reorder bodies, so only a uniform style is safe there.
+                ordered = getattr(obj, "GeometrySource", "") == "Direct Parasolid to OCCT"
+                index = bodies.index(child) if child in bodies and ordered else None
+                collect(child, child_placement, stack, out, catalog, record, index, len(bodies))
         return
 
     if type_id == "PartDesign::Body":
         shape = getattr(obj, "Shape", None)
         if shape is not None and not shape.isNull():
-            add_shape(obj.Label or obj.Name, shape, placement.multiply(obj.Placement), out)
+            material = catalog.for_piece(record, ordinal, body_count) if catalog else None
+            add_shape(obj.Label or obj.Name, shape, placement.multiply(obj.Placement), out, material)
         return
 
     if type_id in ("Part::Feature", "Part::FeaturePython", "Part::Compound"):
         shape = getattr(obj, "Shape", None)
         if shape is not None and not shape.isNull():
-            add_shape(obj.Label or obj.Name, shape, placement.multiply(obj.Placement), out)
+            material = catalog.for_piece(record, ordinal, body_count) if catalog else None
+            add_shape(obj.Label or obj.Name, shape, placement.multiply(obj.Placement), out, material)
         return
 
     if hasattr(obj, "Mesh"):
         mesh = obj.Mesh
         if mesh and mesh.CountFacets > 0:
+            material = catalog.for_piece(record) if catalog else None
             out.append(Piece(obj.Label or obj.Name, transform_points(
                 placement.multiply(obj.Placement), mesh.Points),
-                triangulate(mesh.Facets, lambda f: f.PointIndices)))
+                triangulate(mesh.Facets, lambda f: f.PointIndices), material))
 
 
-def add_shape(name, shape, placement, out):
+def add_shape(name, shape, placement, out, material=None):
     bb = shape.BoundBox
     diag = (bb.XLength ** 2 + bb.YLength ** 2 + bb.ZLength ** 2) ** 0.5
     deflection = min(1.0, max(0.05, diag * 0.008))
@@ -124,18 +137,28 @@ def add_shape(name, shape, placement, out):
     idx = triangulate(facets, lambda f: f)
     if not idx:
         return
-    out.append(Piece(name, transform_points(placement, verts), idx))
+    out.append(Piece(name, transform_points(placement, verts), idx, material))
 
 
 def main():
     src, dst = paths()
     doc = App.openDocument(src)
+    catalog = None
+    source = os.environ.get("SWVIEW_SW_SOURCE")
+    if source:
+        sys.path.insert(0, os.environ["FREECAD_OPENSW_ADDON"])
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from sw_appearance import AppearanceCatalog, write_report
+        catalog = AppearanceCatalog(source)
 
     parts = []
     origin = App.Placement()  # identity
+    bodies = [obj for obj in doc.RootObjects if obj.TypeId == "PartDesign::Body"]
     for obj in doc.RootObjects:
         if getattr(obj, "Visibility", True):
-            collect(obj, origin, set(), parts)
+            collect(obj, origin, set(), parts, catalog, catalog.main if catalog else None,
+                    bodies.index(obj) if obj in bodies and getattr(obj, "GeometrySource", "")
+                    == "Direct Parasolid to OCCT" else None, len(bodies))
 
     parts = [p for p in parts if p.points and p.idx]
     if not parts:
@@ -143,6 +166,7 @@ def main():
         return 1
 
     bin_parts, views, accessors, meshes, nodes = [], [], [], [], []
+    materials, material_ids = [], {}
     offset = 0
     total = 0
 
@@ -168,7 +192,14 @@ def main():
         pa = len(accessors) - 1
         accessors.append({"bufferView": iv, "componentType": 5125, "count": len(idx), "type": "SCALAR"})
         ia = len(accessors) - 1
-        meshes.append({"name": part.name, "primitives": [{"attributes": {"POSITION": pa}, "indices": ia}]})
+        primitive = {"attributes": {"POSITION": pa}, "indices": ia}
+        if part.material is not None:
+            key = json.dumps(part.material, sort_keys=True)
+            if key not in material_ids:
+                material_ids[key] = len(materials)
+                materials.append(part.material)
+            primitive["material"] = material_ids[key]
+        meshes.append({"name": part.name, "primitives": [primitive]})
         nodes.append({"name": part.name, "mesh": len(meshes) - 1})
         total += len(idx)
 
@@ -180,6 +211,10 @@ def main():
         "nodes": nodes, "meshes": meshes, "accessors": accessors,
         "bufferViews": views, "buffers": [{"byteLength": len(blob), "uri": root}],
     }
+    if materials:
+        gltf["materials"] = materials
+    if catalog:
+        gltf["asset"]["extras"] = {"appearance_report": Path(dst).with_suffix(".appearance.json").name}
     target = Path(dst)
     binary = target.with_name(root)
     binary_pending = binary.with_suffix(binary.suffix + ".pending")
@@ -188,15 +223,19 @@ def main():
     json_pending = target.with_suffix(target.suffix + ".pending")
     json_pending.write_text(json.dumps(gltf, ensure_ascii=False), encoding="utf-8")
     json_pending.replace(target)
+    if catalog:
+        write_report(catalog, target.with_suffix(".appearance.json"))
+        sys.stderr.write("sw_appearance: " + json.dumps(dict(catalog.stats)) + "\n")
     sys.stderr.write("sw_to_gltf: %d parts, %d triangles, %.1f MB\n"
                      % (len(nodes), total // 3, len(blob) / 1e6))
     return 0
 
 
-try:
-    code = main()
-except Exception:  # noqa: BLE001 - report and exit non-zero
-    import traceback
-    traceback.print_exc()
-    code = 1
-os._exit(code)
+if __name__ == "__main__":
+    try:
+        code = main()
+    except Exception:  # noqa: BLE001 - report and exit non-zero
+        import traceback
+        traceback.print_exc()
+        code = 1
+    os._exit(code)

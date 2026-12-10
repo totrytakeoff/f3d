@@ -42,13 +42,22 @@ swview 零件.SLDPRT
 swview 装配体.SLDASM
 ```
 
+源码工作树提供原始外观试验：
+
+```bash
+SWVIEW_SOURCE_APPEARANCE=1 ./bin/swview 装配体.SLDASM \
+  --hdri-ambient --ambient-occlusion --tone-mapping --anti-aliasing=fxaa
+```
+
+该模式提取体级原色、透明度和材料元数据，随 glTF 输出 `sw.appearance.json`。面级外观、实例覆盖与贴图尚未完整恢复，范围及样件结果见 [APPEARANCE](APPEARANCE.md)。
+
 `swview` 做的事：
 
 1. 用后台 FreeCAD（offscreen）+ 独立的 [FreeCADOpenSW](../../SW/FreeCADOpenSW/README.md) 把 SW 文件转成 FCStd，缓存在 `~/.cache/swview/`；
 2. 实体单件直接交给 `f3d-clip`；
 3. 装配体和纯网格单件经 `sw_to_gltf.py` 导出显示几何与全局位姿，再交给查看器。装配体包含实体时也走此分支，树中保留各零件条目。
 
-主文件、装配目录内 CAD 文件元数据或转换代码变化后会生成新缓存。同一缓存键由文件锁保护，并发调用只转换一次。缓存命中后直接打开转换产物。
+主文件、装配目录内 CAD 文件元数据或转换器代码变化后会生成新几何缓存。显示 helper 或外观开关变化只重建场景缓存。同一几何键由文件锁保护，并发调用只转换一次。缓存命中后直接打开转换产物。
 
 依赖：`freecad` 在 PATH 中，且装有 FreeCADOpenSW 插件
 （`~/.local/share/FreeCAD/v1-1/Mod/FreeCADOpenSW`，或设置 `FREECAD_OPENSW_ADDON`）。

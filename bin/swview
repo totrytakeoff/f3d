@@ -9,6 +9,11 @@ if [ "$#" -lt 1 ]; then
   exit 2
 fi
 file=$1; shift
+appearance=${SWVIEW_SOURCE_APPEARANCE:-0}
+case "$appearance" in
+  0|1) ;;
+  *) echo "swview: SWVIEW_SOURCE_APPEARANCE must be 0 or 1" >&2; exit 2 ;;
+esac
 file=$(python3 -I -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$file")
 [ -f "$file" ] || { echo "swview: no such file: $file" >&2; exit 1; }
 ext=$(printf '%s' "${file##*.}" | tr 'A-Z' 'a-z')
@@ -38,7 +43,7 @@ command -v freecad >/dev/null 2>&1 || { echo "swview: 'freecad' not found, insta
 
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/swview"
 mkdir -p "$cache"
-key=$(python3 -I - "$file" "$addon" "$helper" <<'PYKEY'
+keys=$(python3 -I - "$file" "$addon" "$helper" "$appearance" <<'PYKEY'
 import hashlib
 from pathlib import Path
 import sys
@@ -57,11 +62,20 @@ for code in sorted((addon / "freecad_opensw").rglob("*.py")):
     key.update(str(code.relative_to(addon)).encode())
     key.update(code.read_bytes())
 key.update((addon / "freecad_opensw" / "ImportJob.FCMacro").read_bytes())
+geometry_key = key.hexdigest()
+scene = hashlib.sha256(key.digest())
 if sys.argv[3]:
-    key.update(Path(sys.argv[3]).read_bytes())
-print(key.hexdigest())
+    helper = Path(sys.argv[3])
+    scene.update(helper.read_bytes())
+    appearance_module = helper.with_name("sw_appearance.py")
+    if appearance_module.is_file():
+        scene.update(appearance_module.read_bytes())
+scene.update(sys.argv[4].encode())
+print(geometry_key + ":" + scene.hexdigest())
 PYKEY
 )
+key=${keys%%:*}
+scene_key=${keys#*:}
 job="$cache/$key.job"
 out="$cache/$key.FCStd"
 res="$cache/$key.result.json"
@@ -103,12 +117,12 @@ fi
 
 # The FCStd reader handles shape-based single parts. Assemblies and pure meshes
 # need the scene exporter to retain their placements and displayed geometry.
-mode=$(python3 -I - "$ext" "$out" <<'PYMODE'
+mode=$(python3 -I - "$ext" "$out" "$appearance" <<'PYMODE'
 import sys
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-if sys.argv[1] == "sldasm":
+if sys.argv[1] == "sldasm" or sys.argv[3] == "1":
     print("gltf")
 else:
     with ZipFile(sys.argv[2]) as archive:
@@ -121,18 +135,21 @@ PYMODE
 target=$out
 if [ "$mode" = gltf ]; then
   [ -n "$helper" ] || { echo "swview: sw_to_gltf.py not found, cannot show mesh-only assembly" >&2; exit 1; }
-  model="$cache/$key.model"
+  model="$cache/$scene_key.model"
   gltf="$model/sw.gltf"
-  if [ ! -s "$gltf" ] || [ ! -s "$model/sw.bin" ] || [ "$out" -nt "$gltf" ]; then
-    rm -rf "$model" "$cache/$key.xdg"; mkdir -p "$model" "$cache/$key.xdg"
+  if [ ! -s "$gltf" ] || [ ! -s "$model/sw.bin" ] || [ "$out" -nt "$gltf" ] || { [ "$appearance" = 1 ] && [ ! -s "$model/sw.appearance.json" ]; }; then
+    rm -rf "$model" "$cache/$scene_key.xdg"; mkdir -p "$model" "$cache/$scene_key.xdg"
     echo "swview: exporting the assembly scene to glTF …" >&2
+    appearance_source=""
+    [ "$appearance" = 1 ] && appearance_source=$file
+    SWVIEW_SW_SOURCE="$appearance_source" FREECAD_OPENSW_ADDON="$addon" \
     SWVIEW_GLTF_SRC="$out" SWVIEW_GLTF_DST="$gltf" SWVIEW_GLTF_HELPER="$helper" \
     QT_QPA_PLATFORM=offscreen PYTHONDONTWRITEBYTECODE=1 \
-    XDG_CONFIG_HOME="$cache/$key.xdg/config" XDG_CACHE_HOME="$cache/$key.xdg/cache" \
-    XDG_DATA_HOME="$cache/$key.xdg/data" \
+    XDG_CONFIG_HOME="$cache/$scene_key.xdg/config" XDG_CACHE_HOME="$cache/$scene_key.xdg/cache" \
+    XDG_DATA_HOME="$cache/$scene_key.xdg/data" \
       freecadcmd -c 'import os, runpy; runpy.run_path(os.environ["SWVIEW_GLTF_HELPER"], run_name="__main__")' || {
         echo "swview: glTF export failed" >&2; exit 1; }
-    rm -rf "$cache/$key.xdg"
+    rm -rf "$cache/$scene_key.xdg"
   fi
   target=$gltf
 fi

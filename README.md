@@ -16,6 +16,8 @@ cd /home/myself/workspace/f3d
 
 SW 支持依赖 FreeCAD 和 [FreeCADOpenSW](../SW/FreeCADOpenSW/README.md)。可通过 `FREECAD_OPENSW_ADDON` 指定插件目录。
 
+原始外观试验可通过 `SWVIEW_SOURCE_APPEARANCE=1 ./bin/swview 文件.SLDASM` 启用，提取源颜色及材料信息并生成 glTF。范围与实际渲染结果见 [APPEARANCE](docs/APPEARANCE.md)。
+
 ## 构建与打包
 
 本机已迁入完整源码、现有上游 Git 记录和 Claude 会话的功能改动。直接构建当前检出的源码，构建输出写入 `build/`。

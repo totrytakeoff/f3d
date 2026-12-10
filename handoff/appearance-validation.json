@@ -1,0 +1,39 @@
+{
+  "date": "2026-12-10",
+  "mode": "source appearance experiment, opt in",
+  "source": "/home/myself/Downloads/UTF-8__复旦大学星云EGA战队-轮腿英雄机器人机械结构开源/复旦大学星云EGA战队轮腿英雄机器人机械结构开源/三维模型/轮腿英雄总装-26国赛版.SLDASM",
+  "statistics": {
+    "pieces": 1301,
+    "colored_pieces": 1146,
+    "missing_or_nonuniform_body_color": 83,
+    "pieces_with_unmapped_face_overrides": 45,
+    "missing_source_binding": 72
+  },
+  "source_records": 255,
+  "source_material_records": 122,
+  "gltf_materials": 243,
+  "asset_references": 66,
+  "unresolved_assets": 66,
+  "geometry_binary_unchanged": true,
+  "geometry_sha256": "94b143deee837a96c001052a1f6693684221025d40ea9cb6d28470d1e4311807",
+  "geometry_bytes": 153049932,
+  "triangles": 8453171,
+  "checks": [
+    "7 source-binding regressions passed",
+    "Concurrent native/source-appearance calls shared one geometry conversion",
+    "Helper-only update preserved FCStd cache and regenerated glTF",
+    "Original copper RGB, material name and density were verified in the exported report"
+  ],
+  "artifacts": [
+    "validation/source-appearance/ega-original.gltf",
+    "validation/source-appearance/ega-original.appearance.json",
+    "validation/source-appearance/ega-original-body.png",
+    "validation/source-appearance/ega-sw-preview.png"
+  ],
+  "limits": [
+    "Assembly occurrence appearance overrides are not decoded.",
+    "Face overrides are extracted into this report, but not assigned to display triangles.",
+    "PBR metallic and roughness are display approximations; original optical values are retained.",
+    "Texture references are retained; texture images and UV bindings are not recovered."
+  ]
+}

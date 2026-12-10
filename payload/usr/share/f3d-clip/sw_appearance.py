@@ -1,4 +1,4 @@
-"""Read source SolidWorks appearances through the external FreeCADOpenSW add-on.
+"""Read source SolidWorks appearances through the embedded OpenSW modules.
 
 Raw source values and display approximations are kept separately. No palette is
 invented for missing source colors. This module never changes document geometry.
@@ -9,7 +9,14 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 from xml.etree import ElementTree as ET
+
+_HERE = Path(__file__).resolve().parent
+_VENDOR = _HERE / "opensw_vendor"
+for _p in (str(_HERE), str(_VENDOR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 
 def tag(element):
@@ -29,7 +36,7 @@ def srgb_to_linear(value):
 
 def visual_state_references(data):
     """Read literal shader/image references; their object bindings stay unknown."""
-    from freecad_opensw.assembly_mesh import read_string
+    from sw_convert import read_string
 
     strings = []
     for match in re.finditer(b"\xff\xfe\xff", data):
@@ -73,10 +80,9 @@ def material_tree(data, configuration):
 
 
 def extract_part(path, configuration=""):
-    # FreeCADOpenSW is an external dependency. Its package is added by the caller.
-    from freecad_opensw.vendor.sldprt.container import open_container
-    from freecad_opensw.vendor.sldprt.load import load_model
-    from freecad_opensw.worker import FEATURES, saved_configuration
+    from sldprt.container import open_container
+    from sldprt.load import load_model
+    from sw_convert import FEATURES, saved_configuration
 
     path = Path(path)
     result = {"source": str(path), "configuration": configuration, "bodies": [],
@@ -163,7 +169,7 @@ def pbr_material(record, body):
 
 
 class AppearanceCatalog:
-    def __init__(self, source):
+    def __init__(self, source, occurrences=None):
         self.source = Path(source).resolve()
         self.records = {}
         self.by_occurrence = {}
@@ -180,8 +186,8 @@ class AppearanceCatalog:
         if self.source.suffix.casefold() == ".sldprt":
             self.main = self.record(self.source, "")
         else:
-            from freecad_opensw.native_assembly import named_leaves, read_occurrences
-            from freecad_opensw.vendor.sldprt.container import open_container
+            from sldprt.container import open_container
+            from sw_convert import named_leaves, read_occurrences
 
             blob = open_container(self.source, lambda n: n == "ThirdPtyStore/VisualStates").get("ThirdPtyStore/VisualStates")
             if blob is not None:
@@ -189,8 +195,21 @@ class AppearanceCatalog:
             for path in self.source.parent.rglob("*"):
                 if path.is_file() and path.suffix.casefold() == ".sldprt":
                     self.files[path.name.casefold()].append(path)
-            for name, (node, _) in named_leaves(read_occurrences(self.source)):
+            occ = occurrences if occurrences is not None else read_occurrences(self.source)
+            for name, (node, _) in named_leaves(occ):
                 self.by_occurrence[name] = node
+
+    def for_occurrence(self, name, node=None):
+        node = node if node is not None else self.by_occurrence.get(name)
+        if node is None:
+            return None
+        candidates = self.files[node.filename.casefold()]
+        if len(candidates) != 1:
+            self.issues.append({"occurrence": name, "reason": "missing or ambiguous source part", "filename": node.filename})
+            return None
+        if node.cache_source is not None:
+            return None
+        return self.record(candidates[0], node.configuration)
 
     def record(self, path, configuration):
         key = str(path), configuration.casefold()

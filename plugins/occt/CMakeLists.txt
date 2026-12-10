@@ -149,3 +149,12 @@ f3d_plugin_build(
   CONFIGURATION_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/configs/config.d" "${CMAKE_CURRENT_SOURCE_DIR}/configs/thumbnail.d"
   FREEDESKTOP
 )
+
+add_executable(f3d-step-tess "${CMAKE_CURRENT_SOURCE_DIR}/f3d_step_tess.cxx")
+target_include_directories(f3d-step-tess PRIVATE "${OpenCASCADE_INCLUDE_DIR}")
+if("${OpenCASCADE_VERSION}" VERSION_LESS "7.8.0")
+  target_link_libraries(f3d-step-tess PRIVATE TKSTEP TKMesh TKBRep TKTopAlgo TKernel)
+else()
+  target_link_libraries(f3d-step-tess PRIVATE TKDESTEP TKMesh TKBRep TKTopAlgo TKernel)
+endif()
+install(TARGETS f3d-step-tess RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")

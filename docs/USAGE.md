@@ -8,7 +8,7 @@
 - 零件点选、高亮、特写、隔离
 - 任意方向剖面（中文面板、XYZ 位置、Yaw/Pitch/Roll 旋转、反向剖切、点击定位）
 - 两点距离测量
-- 一键打开 SolidWorks `.sldprt` / `.sldasm`（借助 FreeCAD + FreeCADOpenSW 转换）
+- 一键打开 SolidWorks `.sldprt` / `.sldasm`（内置原生 OpenSW + OCCT，无需 FreeCAD）
 - 渲染质量与 F3D 上游一致（PBR、阴影、地面反射、抗锯齿）
 
 它作为独立查看器运行。FreeCADOpenSW 负责 SW 转换，FreeCAD 承担后续 CAD 编辑。
@@ -51,19 +51,15 @@ swview 装配体.SLDASM
 
 设置 `SWVIEW_SOURCE_APPEARANCE=0` 可关闭。默认流程提取体级原色、透明度和材料元数据，随 glTF 输出 `sw.appearance.json`。面级外观、实例覆盖与贴图尚未完整恢复，范围及样件结果见 [APPEARANCE](APPEARANCE.md)。
 
-`swview` 做的事：
+`swview` 做的事（**零 FreeCAD 依赖**）：
 
-1. 用后台 FreeCAD（offscreen）+ 独立的 [FreeCADOpenSW](../../SW/FreeCADOpenSW/README.md) 把 SW 文件转成 FCStd，缓存在 `~/.cache/swview/`；
-2. 提取可关联的原始体级颜色、透明度和材料元数据；
-3. 单件和装配体经 `sw_to_gltf.py` 导出显示几何、全局位姿及可恢复的材质，再交给查看器。关闭外观提取后，实体单件可直接显示 FCStd，网格和装配继续使用 glTF。
+1. 内置 `sw_convert.py` + `opensw_vendor` 直接读取 `.SLDPRT` / `.SLDASM` 装配层级与已校验的 `DisplayLists` 全局位姿；
+2. 默认 `auto` 模式：优先用 **模式 A（`--mode=mesh`）** 直读 SW 内嵌显示网格，缺失显示网格的零件自动回退 **模式 B（`--mode=brep`）**，通过 OpenSW Parasolid→STEP + 内置 OCCT 三角化器 `f3d-step-tess` 生成几何；
+3. 提取可关联的原始体级颜色、透明度和材料元数据，以 **共享网格实例化** 导出带完整装配层级的 glTF，并缓存在 `~/.cache/swview-native/`。
 
-主文件、装配目录内 CAD 文件元数据或转换器代码变化后会生成新几何缓存。显示 helper 或外观开关变化只重建场景缓存。同一几何键由文件锁保护，并发调用只转换一次。缓存命中后直接打开转换产物。
+主文件、装配目录内 CAD 文件元数据、转换模式或外观开关变化后会生成新缓存；同键并发由文件锁保护，命中缓存直接秒开。
 
-依赖：`freecad` 在 PATH 中，且装有 FreeCADOpenSW 插件
-（`~/.local/share/FreeCAD/v1-1/Mod/FreeCADOpenSW`，或设置 `FREECAD_OPENSW_ADDON`）。
-转换在后台运行，耗时取决于文件规模和转换器能读取的几何。大装配首次转换可能较久；诊断日志在缓存的 `<hash>.job/child.log` 中。
-
-注意：`.slddrw` 工程图不支持；装配体若只有网格，测量/剖面仍可用，但没有精确曲面。
+注意：`.slddrw` 工程图不支持；模式 A 基于显示三角网格，如需强制 B-Rep 重建可传 `--mode=brep`。
 
 ### 中文乱码的两个原因
 

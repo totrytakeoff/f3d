@@ -2,7 +2,7 @@
 
 项目名称待定，正式工作目录为 `/home/myself/workspace/f3d`。目前基于 F3D 4.0.1 开发，命令和软件包暂沿用 `f3d-clip`，版本修订为 `4.0.1-3`。
 
-提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、轴向拖拽剖切和距离、孔径、夹角和表面间距测量。SolidWorks 输入由独立的 FreeCADOpenSW 转换器处理。测量基于显示三角面，精确建模与配合编辑仍在 CAD 中完成。
+提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、任意方向剖面工具和距离、孔径、夹角和表面间距测量。SolidWorks 输入已内置原生 OpenSW 转换器（模式 A 显示网格直读 / 模式 B OpenSW+OCCT B-Rep 三角化），无需安装 FreeCAD。测量基于显示三角面，精确建模与配合编辑仍在 CAD 中完成。
 
 ## 本机运行
 
@@ -12,11 +12,11 @@ cd /home/myself/workspace/f3d
 ./bin/swview /absolute/path/model.SLDASM
 ```
 
-`H` 切换部件树，`D` 打开测量工具，`C` 切换轴向剖切。树中单击选择，双击隔离/恢复。距离、圆孔、角度、平面关系与最小表面距离的操作见 [MEASUREMENT](docs/MEASUREMENT.md)，其余见 [USAGE](docs/USAGE.md)。
+`H` 切换部件树，`D` 打开测量工具，`C` 开关剖面工具。树中单击选择，双击隔离/恢复。距离、圆孔、角度、平面关系与最小表面距离的操作见 [MEASUREMENT](docs/MEASUREMENT.md)，其余见 [USAGE](docs/USAGE.md)。
 
-SW 支持依赖 FreeCAD 和 [FreeCADOpenSW](../SW/FreeCADOpenSW/README.md)。可通过 `FREECAD_OPENSW_ADDON` 指定插件目录。
+SW 原生支持已内置（不依赖 FreeCAD）：默认 `SWVIEW_MODE=auto`（优先模式 A 直读显示网格秒开，缺失显示网格的零件自动回退模式 B OpenSW+OCCT B-Rep）；可通过 `--mode=mesh` / `--mode=brep` 或 `SWVIEW_MODE` 显式指定。
 
-SW 输入默认提取源颜色及材料信息并生成 glTF；设置 `SWVIEW_SOURCE_APPEARANCE=0` 可关闭原始外观提取。范围与实际渲染结果见 [APPEARANCE](docs/APPEARANCE.md)。
+SW 输入默认提取源颜色及材料信息并生成共享实例的 glTF；设置 `SWVIEW_SOURCE_APPEARANCE=0` 可关闭原始外观提取。范围与实际渲染结果见 [APPEARANCE](docs/APPEARANCE.md)。
 
 ## 构建与打包
 

@@ -1,19 +1,49 @@
 #!/bin/sh
-# swview — one-click open SolidWorks .SLDPRT / .SLDASM
-# Converts with FreeCAD + the FreeCADOpenSW add-on (headless), then opens the
-# result in f3d-clip. Assemblies and mesh-only parts are exported to glTF
-# so their displayed geometry and per-part tree remain available.
+# swview — one-click open SolidWorks .SLDPRT / .SLDASM without FreeCAD
+# Converts directly using embedded OpenSW (Mode A: fast display mesh,
+# Mode B: OpenSW Parasolid->STEP + OCCT f3d-step-tess, or auto: A with B fallback),
+# then opens the resulting glTF in f3d-clip.
 set -e
 if [ "$#" -lt 1 ]; then
-  echo "用法：swview <零件.sldprt|装配体.sldasm> [其他查看器选项]" >&2
+  echo "用法：swview <零件.sldprt|装配体.sldasm> [--mode=auto|mesh|brep] [其他查看器选项]" >&2
   exit 2
 fi
-file=$1; shift
+
+mode=${SWVIEW_MODE:-auto}
+file=""
+extra_args=""
+# Parse optional --mode=... before/after file path without breaking viewer flags
+set -- "$@"
+parsed_count=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --mode=*)
+      mode=${1#--mode=}
+      shift
+      ;;
+    *)
+      if [ -z "$file" ]; then
+        file=$1
+        shift
+      else
+        break
+      fi
+      ;;
+  esac
+done
+
+[ -n "$file" ] || { echo "用法：swview <零件.sldprt|装配体.sldasm> [--mode=auto|mesh|brep] [其他查看器选项]" >&2; exit 2; }
+case "$mode" in
+  auto|mesh|brep) ;;
+  *) echo "swview：转换模式必须为 auto、mesh 或 brep（当前：$mode）" >&2; exit 2 ;;
+esac
+
 appearance=${SWVIEW_SOURCE_APPEARANCE:-1}
 case "$appearance" in
   0|1) ;;
   *) echo "swview：原始外观开关 SWVIEW_SOURCE_APPEARANCE 必须为 0 或 1" >&2; exit 2 ;;
 esac
+
 file=$(python3 -I -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$file")
 [ -f "$file" ] || { echo "swview：找不到文件： $file" >&2; exit 1; }
 ext=$(printf '%s' "${file##*.}" | tr 'A-Z' 'a-z')
@@ -24,32 +54,31 @@ case "$ext" in
 esac
 
 self=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-helper=""
-for h in "$self/../payload/usr/share/f3d-clip/sw_to_gltf.py" \
-         "$self/../share/f3d-clip/sw_to_gltf.py"; do
-  if [ -f "$h" ]; then helper=$h; break; fi
+converter=""
+for h in "$self/../payload/usr/share/f3d-clip/sw_convert.py" \
+         "$self/../share/f3d-clip/sw_convert.py" \
+         /usr/share/f3d-clip/sw_convert.py; do
+  if [ -f "$h" ]; then converter=$h; break; fi
+done
+[ -n "$converter" ] || { echo "swview：缺少内置转换器 sw_convert.py" >&2; exit 1; }
+
+tess=""
+for t in "$self/../payload/opt/f3d-clip/bin/f3d-step-tess" \
+         /opt/f3d-clip/bin/f3d-step-tess; do
+  if [ -x "$t" ]; then tess=$t; break; fi
 done
 
-addon=${FREECAD_OPENSW_ADDON:-}
-if [ -z "$addon" ]; then
-  for d in "$HOME/.local/share/FreeCAD/v1-1/Mod/FreeCADOpenSW" \
-           "$HOME/.local/share/FreeCAD/Mod/FreeCADOpenSW" \
-           /usr/lib/freecad/Mod/FreeCADOpenSW; do
-    if [ -d "$d/freecad_opensw" ]; then addon=$d; break; fi
-  done
-fi
-[ -n "$addon" ] || { echo "swview：未找到 FreeCADOpenSW 插件，请设置 FREECAD_OPENSW_ADDON" >&2; exit 1; }
-command -v freecad >/dev/null 2>&1 || { echo "swview：未找到 freecad 命令，请先安装 FreeCAD" >&2; exit 1; }
-
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/swview"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/swview-native"
 mkdir -p "$cache"
-keys=$(python3 -I - "$file" "$addon" "$helper" "$appearance" <<'PYKEY'
+scene_key=$(python3 -I - "$file" "$converter" "$mode" "$appearance" <<'PYKEY'
 import hashlib
 from pathlib import Path
 import sys
 
-source, addon = map(Path, sys.argv[1:3])
+source, converter = Path(sys.argv[1]), Path(sys.argv[2])
+mode, appearance = sys.argv[3], sys.argv[4]
 key = hashlib.sha256()
+key.update(b"native-v1")
 key.update(str(source).encode())
 key.update(source.read_bytes())
 if source.suffix.casefold() == ".sldasm":
@@ -58,100 +87,33 @@ if source.suffix.casefold() == ".sldasm":
             stat = part.stat()
             record = (str(part.relative_to(source.parent)), stat.st_size, stat.st_mtime_ns)
             key.update(repr(record).encode())
-for code in sorted((addon / "freecad_opensw").rglob("*.py")):
-    key.update(str(code.relative_to(addon)).encode())
-    key.update(code.read_bytes())
-key.update((addon / "freecad_opensw" / "ImportJob.FCMacro").read_bytes())
-geometry_key = key.hexdigest()
-scene = hashlib.sha256(key.digest())
-if sys.argv[3]:
-    helper = Path(sys.argv[3])
-    scene.update(helper.read_bytes())
-    appearance_module = helper.with_name("sw_appearance.py")
-    if appearance_module.is_file():
-        scene.update(appearance_module.read_bytes())
-scene.update(sys.argv[4].encode())
-print(geometry_key + ":" + scene.hexdigest())
+key.update(converter.read_bytes())
+app_mod = converter.with_name("sw_appearance.py")
+if app_mod.is_file():
+    key.update(app_mod.read_bytes())
+key.update(mode.encode())
+key.update(appearance.encode())
+print(key.hexdigest())
 PYKEY
 )
-key=${keys%%:*}
-scene_key=${keys#*:}
-job="$cache/$key.job"
-out="$cache/$key.FCStd"
-res="$cache/$key.result.json"
 
-exec 9>"$cache/$key.lock"
+model="$cache/$scene_key.model"
+gltf="$model/sw.gltf"
+
+exec 9>"$cache/$scene_key.lock"
 flock -x 9
 
-if [ ! -s "$out" ] || [ "$file" -nt "$out" ]; then
-  rm -rf "$job"; mkdir -p "$job"
-  python3 -I -c 'import json,sys; open(sys.argv[1],"w",encoding="utf-8").write(json.dumps({"source": sys.argv[2]}))' "$job/request.json" "$file"
-  echo "swview：正在转换 $(basename "$file") …" >&2
-  QT_QPA_PLATFORM=offscreen PYTHONDONTWRITEBYTECODE=1 \
-  FREECAD_OPENSW_JOB="$job" FREECAD_OPENSW_ADDON="$addon" \
-  XDG_CONFIG_HOME="$job/config" XDG_CACHE_HOME="$job/cache" XDG_DATA_HOME="$job/data" \
-    freecad "$addon/freecad_opensw/ImportJob.FCMacro" >"$job/child.log" 2>&1 || true
-  if [ -s "$job/converted.FCStd" ]; then
-    mv "$job/converted.FCStd" "$out"
-    [ -s "$job/result.json" ] && cp "$job/result.json" "$res"
-    echo "swview：几何缓存已保存：$out" >&2
-  else
-    echo "swview：转换失败，日志： $job/child.log" >&2
-    tail -n 5 "$job/child.log" >&2 || true
-    exit 1
-  fi
-fi
-
-if [ -f "$res" ]; then
-  python3 -I - "$res" <<'PYSTATUS'
-import json
-import sys
-
-result = json.load(open(sys.argv[1], encoding="utf-8"))
-if result.get("error"):
-    raise SystemExit("swview: " + result["error"])
-prefix = "swview：提示：" if result.get("warning") else "swview: "
-print(prefix + result.get("summary", "Converted"), file=sys.stderr)
-PYSTATUS
-fi
-
-# The FCStd reader handles shape-based single parts. Assemblies and pure meshes
-# need the scene exporter to retain their placements and displayed geometry.
-mode=$(python3 -I - "$ext" "$out" "$appearance" <<'PYMODE'
-import sys
-from xml.etree import ElementTree
-from zipfile import ZipFile
-
-if sys.argv[1] == "sldasm" or sys.argv[3] == "1":
-    print("gltf")
-else:
-    with ZipFile(sys.argv[2]) as archive:
-        objects = ElementTree.fromstring(archive.read("Document.xml")).find("Objects")
-    types = {obj.get("type") for obj in objects}
-    print("gltf" if "Mesh::Feature" in types and "PartDesign::Body" not in types else "solid")
-PYMODE
-)
-
-target=$out
-if [ "$mode" = gltf ]; then
-  [ -n "$helper" ] || { echo "swview：缺少 sw_to_gltf.py，无法导出显示几何" >&2; exit 1; }
-  model="$cache/$scene_key.model"
-  gltf="$model/sw.gltf"
-  if [ ! -s "$gltf" ] || [ ! -s "$model/sw.bin" ] || [ "$out" -nt "$gltf" ] || { [ "$appearance" = 1 ] && [ ! -s "$model/sw.appearance.json" ]; }; then
-    rm -rf "$model" "$cache/$scene_key.xdg"; mkdir -p "$model" "$cache/$scene_key.xdg"
-    echo "swview：正在导出模型显示几何与外观…" >&2
-    appearance_source=""
-    [ "$appearance" = 1 ] && appearance_source=$file
-    SWVIEW_SW_SOURCE="$appearance_source" FREECAD_OPENSW_ADDON="$addon" \
-    SWVIEW_GLTF_SRC="$out" SWVIEW_GLTF_DST="$gltf" SWVIEW_GLTF_HELPER="$helper" \
-    QT_QPA_PLATFORM=offscreen PYTHONDONTWRITEBYTECODE=1 \
-    XDG_CONFIG_HOME="$cache/$scene_key.xdg/config" XDG_CACHE_HOME="$cache/$scene_key.xdg/cache" \
-    XDG_DATA_HOME="$cache/$scene_key.xdg/data" \
-      freecadcmd -c 'import os, runpy; runpy.run_path(os.environ["SWVIEW_GLTF_HELPER"], run_name="__main__")' || {
-        echo "swview：显示模型导出失败" >&2; exit 1; }
-    rm -rf "$cache/$scene_key.xdg"
-  fi
-  target=$gltf
+if [ ! -s "$gltf" ] || [ ! -s "$model/sw.bin" ] || [ "$file" -nt "$gltf" ] || { [ "$appearance" = 1 ] && [ ! -s "$model/sw.appearance.json" ]; }; then
+  rm -rf "$model.tmp" "$model"
+  mkdir -p "$model.tmp"
+  echo "swview：正在原生转换 $(basename "$file")（模式：$mode，无 FreeCAD 依赖）…" >&2
+  PYTHONDONTWRITEBYTECODE=1 python3 "$converter" "$file" "$model.tmp/sw.gltf" \
+    --mode="$mode" --appearance="$appearance" --tess="$tess" || {
+      rm -rf "$model.tmp"
+      echo "swview：转换失败" >&2
+      exit 1
+    }
+  mv "$model.tmp" "$model"
 fi
 
 flock -u 9
@@ -170,7 +132,7 @@ else
   echo "swview：未找到 f3d-clip 查看器" >&2; exit 1
 fi
 if [ -n "$font" ]; then
-  exec "$runner" "$target" --scene-hierarchy --font-file="$font" "$@"
+  exec "$runner" "$gltf" --scene-hierarchy --font-file="$font" "$@"
 else
-  exec "$runner" "$target" --scene-hierarchy "$@"
+  exec "$runner" "$gltf" --scene-hierarchy "$@"
 fi

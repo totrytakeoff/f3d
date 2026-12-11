@@ -94,14 +94,14 @@ jobs:
             -v "$PWD:/src:ro" \
             -v "$PWD/out-arch:/out" \
             archlinux:base-devel bash /src/packaging/aur/build-in-container.sh
+          tar -C out-arch -czf "out-arch/f3d-clip-${{ needs.meta.outputs.version }}-aur.tar.gz" PKGBUILD .SRCINFO
           ls -lh out-arch/
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-arch
           path: |
             out-arch/*.pkg.tar.zst
-            out-arch/PKGBUILD
-            out-arch/.SRCINFO
+            out-arch/*-aur.tar.gz
 
   release:
     needs: [meta, build-deb, build-appimage, build-arch-aur]
@@ -132,7 +132,7 @@ jobs:
             - **高效看图交互**：精确射线-三角面点选 + CAD 特征边高亮、顶部极简工具栏、右键上下文菜单（隐藏/孤立恢复记忆/半透明/改颜色材质）、`Ctrl+左键` 多选、`Ctrl+Z` 显隐撤销、`F` 聚焦、按顶层子装配爆炸视图、零件属性卡片
 
             ### 安装包
-            - **Arch Linux / AUR**：`f3d-clip-${{ needs.meta.outputs.version }}-x86_64.pkg.tar.zst`（以及可直接提交 AUR 的 `PKGBUILD` / `.SRCINFO`）
+            - **Arch Linux / AUR**：`f3d-clip-${{ needs.meta.outputs.version }}-x86_64.pkg.tar.zst`，以及包含 `PKGBUILD` 和 `.SRCINFO` 的 `f3d-clip-${{ needs.meta.outputs.version }}-aur.tar.gz`
             - **Debian sid**：`f3d-clip_${{ needs.meta.outputs.version }}_amd64.deb`
             - **Linux AppImage（免安装，需兼容构建环境的系统库）**：`f3d-clip-${{ needs.meta.outputs.version }}-x86_64.AppImage`
           files: dist-all/*

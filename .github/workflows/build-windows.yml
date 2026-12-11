@@ -1,0 +1,193 @@
+name: Build Windows Package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Package version (e.g. 4.0.1-6)"
+        required: true
+        default: "4.0.1-6"
+
+permissions:
+  contents: read
+
+env:
+  # Pinned by .github/workflows/versions.json (vtk_commit_sha). Bump together
+  # with the cache key suffix when changing VTK or the configure flags below.
+  VTK_REF: dbb73e9cc80d20821ae63949c5f80e72fa5ea240
+
+jobs:
+  windows-package:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      PKG_VERSION: ${{ inputs.version }}
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v4
+        with:
+          path: source
+          fetch-depth: 1
+          lfs: false
+
+      - name: Prepare directories
+        shell: bash
+        run: |
+          mkdir -p dependencies install build dist
+
+      - name: Restore VTK install cache
+        id: cache-vtk
+        uses: actions/cache@v4
+        with:
+          path: dependencies/vtk_install
+          key: vtk-${{ env.VTK_REF }}-windows-x64-1
+
+      - name: Checkout VTK
+        if: steps.cache-vtk.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: Kitware/VTK
+          ref: ${{ env.VTK_REF }}
+          submodules: true
+          fetch-depth: 1
+          path: dependencies/vtk
+
+      - name: Build VTK
+        if: steps.cache-vtk.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cmake -S dependencies/vtk -B dependencies/vtk_build \
+            -G "Visual Studio 17 2022" -A x64 \
+            -DBUILD_SHARED_LIBS=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/dependencies/vtk_install" \
+            -DVTK_BUILD_TESTING=OFF \
+            -DVTK_DEBUG_LEAKS=OFF \
+            -DVTK_ENABLE_LOGGING=OFF \
+            -DVTK_ENABLE_OSPRAY=OFF \
+            -DVTK_ENABLE_REMOTE_MODULES=OFF \
+            -DVTK_ENABLE_WRAPPING=OFF \
+            -DVTK_GROUP_ENABLE_Rendering=DEFAULT \
+            -DVTK_GROUP_ENABLE_StandAlone=DEFAULT \
+            -DVTK_LEGACY_REMOVE=ON \
+            -DVTK_MODULE_ENABLE_VTK_CommonSystem=YES \
+            -DVTK_MODULE_ENABLE_VTK_FiltersGeneral=YES \
+            -DVTK_MODULE_ENABLE_VTK_FiltersGeometry=YES \
+            -DVTK_MODULE_ENABLE_VTK_IOCityGML=YES \
+            -DVTK_MODULE_ENABLE_VTK_IOExodus=YES \
+            -DVTK_MODULE_ENABLE_VTK_IOGeometry=YES \
+            -DVTK_MODULE_ENABLE_VTK_IOHDF=YES \
+            -DVTK_MODULE_ENABLE_VTK_IOImage=YES \
+            -DVTK_MODULE_ENABLE_VTK_IOImport=YES \
+            -DVTK_MODULE_ENABLE_VTK_IOLegacy=YES \
+            -DVTK_MODULE_ENABLE_VTK_IONetCDF=YES \
+            -DVTK_MODULE_ENABLE_VTK_IOOpenVDB=NO \
+            -DVTK_MODULE_ENABLE_VTK_IOPDAL=NO \
+            -DVTK_MODULE_ENABLE_VTK_IOPLY=YES \
+            -DVTK_MODULE_ENABLE_VTK_IOXML=YES \
+            -DVTK_MODULE_ENABLE_VTK_IOXMLParser=YES \
+            -DVTK_MODULE_ENABLE_VTK_ImagingCore=YES \
+            -DVTK_MODULE_ENABLE_VTK_ImagingHybrid=YES \
+            -DVTK_MODULE_ENABLE_VTK_InteractionStyle=YES \
+            -DVTK_MODULE_ENABLE_VTK_InteractionWidgets=YES \
+            -DVTK_MODULE_ENABLE_VTK_RenderingAnnotation=YES \
+            -DVTK_MODULE_ENABLE_VTK_RenderingCore=YES \
+            -DVTK_MODULE_ENABLE_VTK_RenderingGridAxes=YES \
+            -DVTK_MODULE_ENABLE_VTK_RenderingOpenGL2=YES \
+            -DVTK_MODULE_ENABLE_VTK_RenderingRayTracing=NO \
+            -DVTK_MODULE_ENABLE_VTK_RenderingVolumeOpenGL2=YES \
+            -DVTK_MODULE_ENABLE_VTK_TestingCore=YES \
+            -DVTK_OPENGL_HAS_EGL=OFF \
+            -DVTK_OPENGL_USE_GLES=OFF \
+            -DVTK_SMP_IMPLEMENTATION_TYPE=STDThread \
+            -DVTK_VERSIONED_INSTALL=OFF
+          cmake --build dependencies/vtk_build --config Release --parallel 4 --target install
+
+      - name: Stage VTK into dependencies/install
+        shell: bash
+        run: |
+          mkdir -p dependencies/install
+          cp -r dependencies/vtk_install/* dependencies/install/
+
+      - name: Install OCCT
+        uses: ./source/.github/actions/occt-install-dep
+        with:
+          versions_file: ./source/.github/workflows/versions.json
+
+      - name: Configure F3D-Clip
+        shell: bash
+        run: |
+          cmake -S source -B build \
+            -G "Visual Studio 17 2022" -A x64 \
+            -DBUILD_SHARED_LIBS=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/install" \
+            -DCMAKE_PREFIX_PATH="$PWD/dependencies/install" \
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW \
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL \
+            -DBUILD_TESTING=OFF \
+            -DF3D_PLUGIN_BUILD_OCCT=ON \
+            -DF3D_MODULE_RAYTRACING=OFF \
+            -DF3D_MODULE_EXR=OFF \
+            -DF3D_MODULE_FFMPEG=OFF \
+            -DF3D_WINDOWS_BUILD_CONSOLE_APPLICATION=ON
+
+      - name: Build F3D-Clip
+        shell: bash
+        run: |
+          cmake --build build --config Release --parallel 4
+          cmake --install build --config Release
+
+      - name: Assemble portable package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = Join-Path $env:GITHUB_WORKSPACE "pkg\f3d-clip-$env:PKG_VERSION-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          Copy-Item -Path "install\*" -Destination $root -Recurse -Force
+
+          $bin = Join-Path $root "bin"
+          New-Item -ItemType Directory -Force -Path $bin | Out-Null
+          Copy-Item "dependencies\install\bin\*.dll" $bin -Force
+          Copy-Item "dependencies\install\lib\*.dll" $bin -Force -ErrorAction SilentlyContinue
+
+          $plugin = Get-ChildItem -Path "build" -Recurse -Filter "f3d-plugin-occt.dll" |
+            Select-Object -First 1
+          if (-not $plugin) { throw "f3d-plugin-occt.dll was not built" }
+          Copy-Item $plugin.FullName (Join-Path $root "lib") -Force
+
+          Get-ChildItem (Join-Path $root "lib") -File |
+            Where-Object { $_.Extension -in ".lib", ".exp" } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+
+          Copy-Item "source\payload\usr\share\f3d-clip" (Join-Path $root "share") -Recurse -Force
+          Remove-Item (Join-Path $root "share\f3d-clip\__pycache__") -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "source\packaging\windows\f3d_clip_win.py" (Join-Path $root "share\f3d-clip") -Force
+          Copy-Item "source\packaging\windows\f3d-clip.cmd" $root -Force
+          Copy-Item "source\packaging\windows\README-WINDOWS.txt" $root -Force
+
+          $pythonZip = "python-embed.zip"
+          Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip" -OutFile $pythonZip
+          Expand-Archive $pythonZip -DestinationPath (Join-Path $root "python") -Force
+          Add-Content (Join-Path $root "python\python312._pth") "..\share\f3d-clip"
+
+          foreach ($dll in @("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
+                             "vcruntime140.dll", "vcruntime140_1.dll", "concrt140.dll")) {
+            $sourceDll = Join-Path $env:SystemRoot "System32\$dll"
+            if (Test-Path $sourceDll) { Copy-Item $sourceDll $bin -Force }
+          }
+
+          $zip = Join-Path $env:GITHUB_WORKSPACE "dist\f3d-clip-$env:PKG_VERSION-windows-x86_64.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE "pkg")
+          7z a -tzip -mx=5 $zip "f3d-clip-$env:PKG_VERSION-windows-x86_64" | Out-Null
+          Pop-Location
+          Get-Item $zip | Format-List Name, Length
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: f3d-clip-${{ inputs.version }}-windows-x86_64
+          path: dist/*.zip
+          if-no-files-found: error

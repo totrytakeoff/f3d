@@ -1,14 +1,14 @@
 # Maintainer: totrytakeoff <totrytakeoff@users.noreply.github.com>
 pkgname=f3d-clip
 pkgver=4.0.1
-pkgrel=4
+pkgrel=5
 _tag="v${pkgver}-clip${pkgrel}"
 pkgdesc="F3D CAD viewer with native SolidWorks support (no FreeCAD), sectioning, measurement, and Chinese UI"
 arch=('x86_64')
 url="https://github.com/totrytakeoff/f3d"
 license=('BSD-3-Clause' 'AGPL-3.0-only')
-depends=('vtk' 'opencascade' 'fmt' 'freetype2' 'hdf5' 'netcdf' 'onetbb' 'zlib' 'libpng' 'gcc-libs' 'glibc' 'python' 'util-linux' 'noto-fonts-cjk' 'gl2ps')
-makedepends=('cmake' 'ninja' 'git' 'patchelf' 'fast_float' 'nlohmann-json')
+depends=('vtk' 'opencascade' 'fmt' 'freetype2' 'hdf5' 'netcdf' 'onetbb' 'zlib' 'libpng' 'gcc-libs' 'glibc' 'python' 'util-linux' 'noto-fonts-cjk' 'gl2ps' 'openmpi' 'ospray' 'openimagedenoise')
+makedepends=('cmake' 'ninja' 'git' 'patchelf' 'fast_float' 'nlohmann-json' 'libxcursor' 'mesa')
 options=('!strip')
 source=("${pkgname}-${_tag}.tar.gz::${url}/archive/refs/tags/${_tag}.tar.gz")
 sha256sums=('SKIP')

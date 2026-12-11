@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Package version (e.g. 4.0.1-4)'
+        description: 'Package version (e.g. 4.0.1-5)'
         required: false
-        default: '4.0.1-4'
+        default: '4.0.1-5'
 
 permissions:
   contents: write
@@ -25,10 +25,10 @@ jobs:
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
-            # Convert v4.0.1-clip4 -> 4.0.1-4
+            # Convert v4.0.1-clip5 -> 4.0.1-5
             VER=$(echo "$TAG" | sed -E 's/^v//; s/-clip/-/')
           else
-            VER="${{ github.event.inputs.version || '4.0.1-4' }}"
+            VER="${{ github.event.inputs.version || '4.0.1-5' }}"
             TAG="v${VER%-*}-clip${VER##*-}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
@@ -133,6 +133,6 @@ jobs:
 
             ### 安装包
             - **Arch Linux / AUR**：`f3d-clip-${{ needs.meta.outputs.version }}-x86_64.pkg.tar.zst`（以及可直接提交 AUR 的 `PKGBUILD` / `.SRCINFO`）
-            - **Debian / Ubuntu**：`f3d-clip_${{ needs.meta.outputs.version }}_amd64.deb`
-            - **通用 Linux（免安装）**：`f3d-clip-${{ needs.meta.outputs.version }}-x86_64.AppImage`
+            - **Debian sid**：`f3d-clip_${{ needs.meta.outputs.version }}_amd64.deb`
+            - **Linux AppImage（免安装，需兼容构建环境的系统库）**：`f3d-clip-${{ needs.meta.outputs.version }}-x86_64.AppImage`
           files: dist-all/*

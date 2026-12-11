@@ -5,7 +5,7 @@ set -euo pipefail
 
 STAGE=${1:?usage: build-appimage.sh <stage_dir> <out_dir> <version>}
 OUT=${2:?usage: build-appimage.sh <stage_dir> <out_dir> <version>}
-VERSION=${3:-4.0.1-4}
+VERSION=${3:-4.0.1-5}
 
 APPDIR=$(mktemp -d /tmp/f3d-clip-appdir.XXXXXX)
 trap 'rm -rf "$APPDIR"' EXIT

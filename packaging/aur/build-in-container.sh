@@ -4,7 +4,7 @@ set -euo pipefail
 pacman -Syu --noconfirm --needed \
   cmake ninja git patchelf vtk opencascade fmt freetype2 \
   hdf5 netcdf onetbb zlib libpng python util-linux noto-fonts-cjk \
-  fast_float gl2ps nlohmann-json libxcursor mesa
+  fast_float gl2ps nlohmann-json libxcursor mesa openmpi ospray openimagedenoise
 
 useradd -m builder
 cp -a /src /home/builder/f3d

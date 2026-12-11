@@ -4,7 +4,7 @@ set -euo pipefail
 PKG=/pkg
 OUT=/out
 NAME=f3d-clip
-VERSION=${PKG_VERSION:-4.0.1-4}
+VERSION=${PKG_VERSION:-4.0.1-5}
 rm -rf "$PKG"; mkdir -p "$PKG/DEBIAN" "$OUT"
 cp -a /stage/. "$PKG/"
 chmod 755 "$PKG/usr/bin/f3d-clip" "$PKG/usr/bin/stepview" "$PKG/usr/bin/swview"

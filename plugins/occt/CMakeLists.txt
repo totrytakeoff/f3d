@@ -151,6 +151,7 @@ f3d_plugin_build(
 )
 
 add_executable(f3d-step-tess "${CMAKE_CURRENT_SOURCE_DIR}/f3d_step_tess.cxx")
+set_target_properties(f3d-step-tess PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_include_directories(f3d-step-tess PRIVATE "${OpenCASCADE_INCLUDE_DIR}")
 if("${OpenCASCADE_VERSION}" VERSION_LESS "7.8.0")
   target_link_libraries(f3d-step-tess PRIVATE TKSTEP TKMesh TKBRep TKTopAlgo TKernel)

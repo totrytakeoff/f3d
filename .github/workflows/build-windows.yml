@@ -41,7 +41,7 @@ jobs:
 
       - name: Restore VTK install cache
         id: cache-vtk
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: dependencies/vtk_install
           key: vtk-${{ env.VTK_REF }}-windows-x64-1
@@ -106,6 +106,13 @@ jobs:
             -DVTK_SMP_IMPLEMENTATION_TYPE=STDThread \
             -DVTK_VERSIONED_INSTALL=OFF
           cmake --build dependencies/vtk_build --config Release --parallel 4 --target install
+
+      - name: Save VTK install cache
+        if: steps.cache-vtk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: vtk-${{ env.VTK_REF }}-windows-x64-1
+          path: dependencies/vtk_install
 
       - name: Stage VTK into dependencies/install
         shell: bash

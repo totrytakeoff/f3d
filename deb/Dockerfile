@@ -17,6 +17,8 @@ RUN cmake -S /src/f3d -B /src/build -GNinja -DCMAKE_BUILD_TYPE=Release \
       -DF3D_PLUGIN_BUILD_OCCT=ON \
       -DF3D_MODULE_RAYTRACING=OFF -DF3D_MODULE_EXR=OFF -DF3D_MODULE_FFMPEG=OFF
 ARG BUILD_JOBS=4
+ARG PKG_VERSION=4.0.1-4
+ENV PKG_VERSION=${PKG_VERSION}
 RUN cmake --build /src/build --parallel "$BUILD_JOBS"
 RUN DESTDIR=/stage cmake --install /src/build --prefix /opt/f3d-clip
 COPY payload/usr /stage/usr

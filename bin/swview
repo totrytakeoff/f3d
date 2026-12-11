@@ -63,7 +63,8 @@ done
 [ -n "$converter" ] || { echo "swview：缺少内置转换器 sw_convert.py" >&2; exit 1; }
 
 tess=""
-for t in "$self/../payload/opt/f3d-clip/bin/f3d-step-tess" \
+for t in "$self/f3d-step-tess" \
+         "$self/../payload/opt/f3d-clip/bin/f3d-step-tess" \
          /opt/f3d-clip/bin/f3d-step-tess; do
   if [ -x "$t" ]; then tess=$t; break; fi
 done

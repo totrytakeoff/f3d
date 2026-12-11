@@ -1,0 +1,173 @@
+name: Release Linux Packages (Arch/AUR + Deb + AppImage)
+
+on:
+  push:
+    tags:
+      - 'v*-clip*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Package version (e.g. 4.0.1-4)'
+        required: false
+        default: '4.0.1-4'
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            # Convert v4.0.1-clip4 -> 4.0.1-4
+            VER=$(echo "$TAG" | sed -E 's/^v//; s/-clip/-/')
+          else
+            VER="${{ github.event.inputs.version || '4.0.1-4' }}"
+            TAG="v${VER%-*}-clip${VER##*-}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  build-deb:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Debian .deb package
+        run: |
+          docker build \
+            --build-arg BUILD_JOBS="$(nproc)" \
+            --build-arg PKG_VERSION="${{ needs.meta.outputs.version }}" \
+            -f deb/Dockerfile -t f3d-clip-deb .
+          mkdir -p out-deb
+          cid=$(docker create f3d-clip-deb)
+          docker cp "$cid:/out/." out-deb/
+          docker rm "$cid"
+          ls -lh out-deb/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-deb
+          path: out-deb/*.deb
+
+  build-appimage:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build portable AppImage
+        run: |
+          docker build \
+            --build-arg BUILD_JOBS="$(nproc)" \
+            --build-arg PKG_VERSION="${{ needs.meta.outputs.version }}" \
+            -f deb/Dockerfile -t f3d-clip-stage .
+          mkdir -p out-appimage
+          docker run --rm \
+            -v "$PWD/out-appimage:/appimage-out" \
+            f3d-clip-stage bash -c '
+              set -euo pipefail
+              apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
+              bash /src/f3d/packaging/appimage/build-appimage.sh /stage /appimage-out "${PKG_VERSION}"
+            '
+          ls -lh out-appimage/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-appimage
+          path: out-appimage/*.AppImage
+
+  build-arch-aur:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Arch package and generate AUR PKGBUILD/.SRCINFO
+        run: |
+          mkdir -p out-arch
+          docker run --rm \
+            -e PKG_VERSION="${{ needs.meta.outputs.version }}" \
+            -e PKG_TAG="${{ needs.meta.outputs.tag }}" \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/out-arch:/out" \
+            archlinux:base-devel bash -c '
+              set -euo pipefail
+              pacman -Syu --noconfirm --needed \
+                cmake ninja git patchelf vtk opencascade fmt freetype2 \
+                hdf5 netcdf onetbb zlib libpng python util-linux noto-fonts-cjk \
+                fast_float gl2ps
+              useradd -m builder
+              cp -a /src /home/builder/f3d
+              chown -R builder:builder /home/builder/f3d /out
+              su - builder -c "
+                set -euo pipefail
+                cd /home/builder/f3d
+                FF_ARG=""
+                if [ ! -f /usr/share/cmake/FastFloat/FastFloatConfig.cmake ] && [ -f /usr/share/cmake/FastFloat/fast_float-targets.cmake ]; then
+                  mkdir -p /tmp/ff-cmake
+                  printf 'include("/usr/share/cmake/FastFloat/fast_float-targets.cmake")\nset(FastFloat_FOUND TRUE)\n' > /tmp/ff-cmake/FastFloatConfig.cmake
+                  printf 'set(PACKAGE_VERSION "9.0.0")\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\nset(PACKAGE_VERSION_EXACT FALSE)\n' > /tmp/ff-cmake/FastFloatConfigVersion.cmake
+                  FF_ARG="-DFastFloat_DIR=/tmp/ff-cmake"
+                fi
+                cmake -S . -B build -GNinja \
+                  -DCMAKE_BUILD_TYPE=Release \
+                  -DF3D_PLUGIN_BUILD_OCCT=ON \
+                  -DF3D_MODULE_RAYTRACING=OFF \
+                  -DF3D_MODULE_EXR=OFF \
+                  -DF3D_MODULE_FFMPEG=OFF \
+                  $FF_ARG \
+                  -DCMAKE_EXE_LINKER_FLAGS="-lgl2ps"
+                cmake --build build --parallel \$(nproc)
+                rm -rf payload/opt
+                DESTDIR=\$PWD/payload cmake --install build --prefix /opt/f3d-clip
+                patchelf --set-rpath \"\\\$ORIGIN/../lib\" payload/opt/f3d-clip/bin/f3d
+                PKGDEST=/out makepkg -f --nodeps
+                cp packaging/aur/PKGBUILD /out/PKGBUILD
+                (cd packaging/aur && makepkg --printsrcinfo > /out/.SRCINFO)
+              "
+            '
+          ls -lh out-arch/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-arch
+          path: |
+            out-arch/*.pkg.tar.zst
+            out-arch/PKGBUILD
+            out-arch/.SRCINFO
+
+  release:
+    needs: [meta, build-deb, build-appimage, build-arch-aur]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-all
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist-all
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "f3d-clip ${{ needs.meta.outputs.version }}"
+          generate_release_notes: true
+          body: |
+            ## f3d-clip ${{ needs.meta.outputs.version }}
+
+            基于 F3D 4.0.1 的机械 CAD 专业看图工具（零 FreeCAD 依赖原生支持 SolidWorks）：
+            - **原生 SolidWorks 直读**：内置 OpenSW（模式 A 显示网格秒开 + 模式 B OpenSW/OCCT B-Rep），无需安装 FreeCAD，支持多进程并行提取体级原色与材料/密度元数据
+            - **剖面工具**：中文控制面板、任意角度（XYZ + Yaw/Pitch/Roll）、同面反向、点击定位与对齐面法向、双平面 1/4 剖切、内壁着色区分
+            - **测量工具**：8 种模式（两点距离/吸附、三点夹角、三点定圆、圆边拟合、平面关系、最小表面距离、点到面距离、两孔中心距）
+            - **高效看图交互**：精确射线-三角面点选 + CAD 特征边高亮、顶部极简工具栏、右键上下文菜单（隐藏/孤立恢复记忆/半透明/改颜色材质）、`Ctrl+左键` 多选、`Ctrl+Z` 显隐撤销、`F` 聚焦、按顶层子装配爆炸视图、零件属性卡片
+
+            ### 安装包
+            - **Arch Linux / AUR**：`f3d-clip-${{ needs.meta.outputs.version }}-x86_64.pkg.tar.zst`（以及可直接提交 AUR 的 `PKGBUILD` / `.SRCINFO`）
+            - **Debian / Ubuntu**：`f3d-clip_${{ needs.meta.outputs.version }}_amd64.deb`
+            - **通用 Linux（免安装）**：`f3d-clip-${{ needs.meta.outputs.version }}-x86_64.AppImage`
+          files: dist-all/*

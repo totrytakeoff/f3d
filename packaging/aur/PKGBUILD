@@ -1,0 +1,43 @@
+# Maintainer: totrytakeoff <totrytakeoff@users.noreply.github.com>
+pkgname=f3d-clip
+pkgver=4.0.1
+pkgrel=4
+_tag="v${pkgver}-clip${pkgrel}"
+pkgdesc="F3D CAD viewer with native SolidWorks support (no FreeCAD), sectioning, measurement, and Chinese UI"
+arch=('x86_64')
+url="https://github.com/totrytakeoff/f3d"
+license=('BSD-3-Clause' 'AGPL-3.0-only')
+depends=('vtk' 'opencascade' 'fmt' 'freetype2' 'hdf5' 'netcdf' 'onetbb' 'zlib' 'libpng' 'gcc-libs' 'glibc' 'python' 'util-linux' 'noto-fonts-cjk' 'gl2ps')
+makedepends=('cmake' 'ninja' 'git' 'patchelf' 'fast_float')
+options=('!strip')
+source=("${pkgname}-${_tag}.tar.gz::${url}/archive/refs/tags/${_tag}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "${srcdir}/f3d-${_tag#v}"
+  local ff_arg=""
+  if [ ! -f /usr/share/cmake/FastFloat/FastFloatConfig.cmake ] && [ -f /usr/share/cmake/FastFloat/fast_float-targets.cmake ]; then
+    mkdir -p "${srcdir}/ff-cmake"
+    printf 'include("/usr/share/cmake/FastFloat/fast_float-targets.cmake")\nset(FastFloat_FOUND TRUE)\n' > "${srcdir}/ff-cmake/FastFloatConfig.cmake"
+    printf 'set(PACKAGE_VERSION "9.0.0")\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\nset(PACKAGE_VERSION_EXACT FALSE)\n' > "${srcdir}/ff-cmake/FastFloatConfigVersion.cmake"
+    ff_arg="-DFastFloat_DIR=${srcdir}/ff-cmake"
+  fi
+  cmake -S . -B build -GNinja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DF3D_PLUGIN_BUILD_OCCT=ON \
+    -DF3D_MODULE_RAYTRACING=OFF \
+    -DF3D_MODULE_EXR=OFF \
+    -DF3D_MODULE_FFMPEG=OFF \
+    ${ff_arg} \
+    -DCMAKE_EXE_LINKER_FLAGS="-lgl2ps"
+  cmake --build build --parallel "$(nproc)"
+}
+
+package() {
+  cd "${srcdir}/f3d-${_tag#v}"
+  DESTDIR="${pkgdir}" cmake --install build --prefix /opt/f3d-clip
+  patchelf --set-rpath '$ORIGIN/../lib' "${pkgdir}/opt/f3d-clip/bin/f3d"
+  cp -a payload/usr "${pkgdir}/"
+  chmod 755 "${pkgdir}/usr/bin/f3d-clip" "${pkgdir}/usr/bin/stepview" "${pkgdir}/usr/bin/swview"
+  chmod 755 "${pkgdir}/usr/share/f3d-clip/transcode_step.py" "${pkgdir}/usr/share/f3d-clip/sw_convert.py"
+}

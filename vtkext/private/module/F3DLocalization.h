@@ -19,7 +19,7 @@ inline std::string Chinese(std::string_view text)
     { "Blending", "透明混合" }, { "Cheatsheet", "快捷键说明" }, { "Clipping plane", "剖面工具" },
     { "Clipping axis", "剖切轴" }, { "Clipping offset", "剖切位置" }, { "Console", "控制台" },
     { "Decrease lights intensity", "降低灯光亮度" }, { "Decrease opacity", "降低不透明度" },
-    { "Filename", "文件名" }, { "Front View camera", "前视图" },
+    { "Filename", "文件名" }, { "Focus selection", "聚焦选中零件" }, { "Front View camera", "前视图" },
     { "HDRI ambient lighting", "环境光照" }, { "HDRI filename", "环境贴图文件名" },
     { "Increase lights intensity", "提高灯光亮度" }, { "Increase opacity", "提高不透明度" },
     { "Interaction style", "鼠标操作方式" }, { "Isometric View camera", "等轴测视图" },

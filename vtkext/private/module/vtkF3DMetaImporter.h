@@ -237,6 +237,8 @@ public:
   bool IsIsolated() const;
   bool HideSelectedNodes();
   void ShowAllNodes();
+  bool UndoVisibility();
+  bool CanUndoVisibility() const;
 
   ///@{
   /**

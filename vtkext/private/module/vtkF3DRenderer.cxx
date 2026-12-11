@@ -21,15 +21,18 @@
 
 #include <vtkActor.h>
 #include <vtkActorCollection.h>
+#include <vtkCell.h>
 #include <vtkCellArray.h>
 #include <vtkCellPicker.h>
 #include <vtkDataAssembly.h>
 #include <vtkFeatureEdges.h>
+#include <vtkGLTFImporter.h>
 #include <vtkLinearTransform.h>
 #include <vtkPoints.h>
 #include <vtkStaticCellLocator.h>
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -279,6 +282,7 @@ void vtkF3DRenderer::ReleaseGraphicsResources(vtkWindow* w)
 void vtkF3DRenderer::Initialize()
 {
   this->ResetMeasurement();
+  this->ResetInteractionCaches();
   this->OriginalLightIntensities.clear();
   this->RemoveAllViewProps();
   this->RemoveAllLights();
@@ -2422,6 +2426,8 @@ void vtkF3DRenderer::ResetClipPlane()
   this->Clip.Pitch = 90.0;
   this->Clip.Roll = 0.0;
   this->Clip.Flipped = false;
+  this->Clip.Plane2Enabled = false;
+  this->Clip.Plane2Offset = 0.0;
   this->ApplyClipping();
 }
 
@@ -2433,7 +2439,8 @@ bool vtkF3DRenderer::PickClipOrigin(int x, int y)
     return false;
   }
   double pos[3];
-  if (!this->PickModelActor(x, y, pos))
+  double faceNormal[3] = { 0.0, 0.0, 0.0 };
+  if (!this->PickModelActor(x, y, pos, this->Clip.AlignToFaceNormal ? faceNormal : nullptr))
   {
     return false;
   }
@@ -2441,12 +2448,29 @@ bool vtkF3DRenderer::PickClipOrigin(int x, int y)
   this->Clip.Origin[1] = pos[1];
   this->Clip.Origin[2] = pos[2];
   this->Clip.OriginInitialized = true;
+
+  if (this->Clip.AlignToFaceNormal)
+  {
+    const double len = std::sqrt(
+      faceNormal[0] * faceNormal[0] + faceNormal[1] * faceNormal[1] + faceNormal[2] * faceNormal[2]);
+    if (len > 1e-9)
+    {
+      const double nx = faceNormal[0] / len;
+      const double ny = faceNormal[1] / len;
+      const double nz = std::clamp(faceNormal[2] / len, -1.0, 1.0);
+      constexpr double radToDeg = 180.0 / 3.14159265358979323846;
+      this->Clip.Pitch = std::acos(nz) * radToDeg;
+      this->Clip.Yaw = (nx * nx + ny * ny > 1e-12) ? (std::atan2(ny, nx) * radToDeg) : 0.0;
+      this->Clip.Roll = 0.0;
+      this->Clip.Flipped = false;
+    }
+  }
   this->ApplyClipping();
   return true;
 }
 
 //----------------------------------------------------------------------------
-vtkActor* vtkF3DRenderer::PickModelActor(int x, int y, double hitPosition[3])
+vtkActor* vtkF3DRenderer::PickModelActor(int x, int y, double hitPosition[3], double hitNormal[3])
 {
   if (!this->Importer)
   {
@@ -2534,6 +2558,37 @@ vtkActor* vtkF3DRenderer::PickModelActor(int x, int y, double hitPosition[3])
   }
 
   vtkActor* pickedActor = picker->GetActor();
+  if (hitNormal)
+  {
+    hitNormal[0] = hitNormal[1] = hitNormal[2] = 0.0;
+    if (vtkDataSet* data = picker->GetDataSet(); data && picker->GetCellId() >= 0)
+    {
+      if (vtkCell* cell = data->GetCell(picker->GetCellId());
+          cell && cell->GetCellDimension() == 2 && cell->GetNumberOfPoints() >= 3)
+      {
+        auto xform = [&](int idx, double out[3])
+        {
+          const double* pt = cell->GetPoints()->GetPoint(idx);
+          const double loc[4] = { pt[0], pt[1], pt[2], 1.0 };
+          double w[4];
+          pickedActor->GetMatrix()->MultiplyPoint(loc, w);
+          out[0] = w[0] / w[3];
+          out[1] = w[1] / w[3];
+          out[2] = w[2] / w[3];
+        };
+        double a[3], b[3], c[3];
+        xform(0, a);
+        xform(1, b);
+        xform(2, c);
+        const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+        const double vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        hitNormal[0] = uy * vz - uz * vy;
+        hitNormal[1] = uz * vx - ux * vz;
+        hitNormal[2] = ux * vy - uy * vx;
+      }
+    }
+  }
+
   for (const auto& coloring : this->Importer->GetColoringActorsAndMappers())
   {
     if (coloring.Actor == pickedActor)
@@ -2694,6 +2749,97 @@ void vtkF3DRenderer::UpdateClipPlaneVisual(const double u[3], const double v[3])
 }
 
 //----------------------------------------------------------------------------
+void vtkF3DRenderer::UpdateClipPlane2Visual(
+  const double origin[3], const double u[3], const double v[3])
+{
+  const bool show =
+    this->Clip.Enabled && this->Clip.Plane2Enabled && this->Clip.PlaneVisible && this->Clip.BoundsValid;
+  if (!show)
+  {
+    if (this->ClipPlane2Actor)
+    {
+      this->ClipPlane2Actor->SetVisibility(false);
+    }
+    if (this->ClipBorder2Actor)
+    {
+      this->ClipBorder2Actor->SetVisibility(false);
+    }
+    return;
+  }
+
+  const double dx = this->Clip.Bounds[1] - this->Clip.Bounds[0];
+  const double dy = this->Clip.Bounds[3] - this->Clip.Bounds[2];
+  const double dz = this->Clip.Bounds[5] - this->Clip.Bounds[4];
+  const double halfSize = std::max(1e-3, 0.55 * std::sqrt(dx * dx + dy * dy + dz * dz));
+
+  vtkNew<vtkPoints> points;
+  points->SetNumberOfPoints(4);
+  const double signs[4][2] = { { -1.0, -1.0 }, { 1.0, -1.0 }, { 1.0, 1.0 }, { -1.0, 1.0 } };
+  for (int i = 0; i < 4; ++i)
+  {
+    const double su = signs[i][0] * halfSize;
+    const double sv = signs[i][1] * halfSize;
+    points->SetPoint(i, origin[0] + su * u[0] + sv * v[0], origin[1] + su * u[1] + sv * v[1],
+      origin[2] + su * u[2] + sv * v[2]);
+  }
+
+  vtkNew<vtkCellArray> quadCells;
+  const vtkIdType quadIds[4] = { 0, 1, 2, 3 };
+  quadCells->InsertNextCell(4, quadIds);
+
+  vtkNew<vtkPolyData> quadPoly;
+  quadPoly->SetPoints(points);
+  quadPoly->SetPolys(quadCells);
+
+  vtkNew<vtkCellArray> lineCells;
+  const vtkIdType lineIds[5] = { 0, 1, 2, 3, 0 };
+  lineCells->InsertNextCell(5, lineIds);
+
+  vtkNew<vtkPolyData> borderPoly;
+  borderPoly->SetPoints(points);
+  borderPoly->SetLines(lineCells);
+
+  if (!this->ClipPlane2Actor)
+  {
+    vtkNew<vtkPolyDataMapper> mapper;
+    mapper->SetInputData(quadPoly);
+    this->ClipPlane2Actor = vtkSmartPointer<vtkActor>::New();
+    this->ClipPlane2Actor->SetMapper(mapper);
+    this->ClipPlane2Actor->SetPickable(false);
+    this->ClipPlane2Actor->SetUseBounds(false);
+    this->ClipPlane2Actor->GetProperty()->SetColor(1.0, 0.68, 0.24);
+    this->ClipPlane2Actor->GetProperty()->SetOpacity(0.14);
+    this->ClipPlane2Actor->GetProperty()->LightingOff();
+    this->AddActor(this->ClipPlane2Actor);
+  }
+  else
+  {
+    vtkPolyDataMapper::SafeDownCast(this->ClipPlane2Actor->GetMapper())->SetInputData(quadPoly);
+  }
+
+  if (!this->ClipBorder2Actor)
+  {
+    vtkNew<vtkPolyDataMapper> borderMapper;
+    borderMapper->SetInputData(borderPoly);
+    this->ClipBorder2Actor = vtkSmartPointer<vtkActor>::New();
+    this->ClipBorder2Actor->SetMapper(borderMapper);
+    this->ClipBorder2Actor->SetPickable(false);
+    this->ClipBorder2Actor->SetUseBounds(false);
+    this->ClipBorder2Actor->GetProperty()->SetColor(1.0, 0.76, 0.32);
+    this->ClipBorder2Actor->GetProperty()->SetLineWidth(1.5);
+    this->ClipBorder2Actor->GetProperty()->LightingOff();
+    this->AddActor(this->ClipBorder2Actor);
+  }
+  else
+  {
+    vtkPolyDataMapper::SafeDownCast(this->ClipBorder2Actor->GetMapper())->SetInputData(borderPoly);
+  }
+
+  this->ClipPlane2Actor->SetVisibility(true);
+  this->ClipBorder2Actor->SetVisibility(true);
+}
+
+//----------------------------------------------------------------------------
 void vtkF3DRenderer::RestoreClipBackfaces()
 {
   for (auto& [actor, savedProp] : this->SavedBackfaceProperties)
@@ -2715,17 +2861,25 @@ void vtkF3DRenderer::ApplyClipping()
     return;
   }
 
+  auto isClipVisual = [this](vtkActor* actor)
+  {
+    return actor == this->ClipPlaneActor || actor == this->ClipBorderActor ||
+      actor == this->ClipPlane2Actor || actor == this->ClipBorder2Actor;
+  };
+
   if (!this->Clip.Enabled)
   {
     double u[3] = { 1.0, 0.0, 0.0 };
     double v[3] = { 0.0, 1.0, 0.0 };
+    double zero[3] = { 0.0, 0.0, 0.0 };
     this->UpdateClipPlaneVisual(u, v);
+    this->UpdateClipPlane2Visual(zero, u, v);
     this->RestoreClipBackfaces();
 
     actors->InitTraversal();
     while (vtkActor* actor = actors->GetNextActor())
     {
-      if (actor == this->ClipPlaneActor || actor == this->ClipBorderActor)
+      if (isClipVisual(actor))
       {
         continue;
       }
@@ -2752,6 +2906,40 @@ void vtkF3DRenderer::ApplyClipping()
   this->ClipPlanes->RemoveAllItems();
   this->ClipPlanes->AddItem(this->ClipPlane);
 
+  double o2[3] = { 0.5 * (this->Clip.Bounds[0] + this->Clip.Bounds[1]),
+    0.5 * (this->Clip.Bounds[2] + this->Clip.Bounds[3]),
+    0.5 * (this->Clip.Bounds[4] + this->Clip.Bounds[5]) };
+  double u2[3] = { 1.0, 0.0, 0.0 }, v2[3] = { 0.0, 1.0, 0.0 };
+  if (this->Clip.Plane2Enabled)
+  {
+    const int ax = std::clamp(this->Clip.Plane2Axis, 0, 2);
+    const double sgn = this->Clip.Plane2Flipped ? -1.0 : 1.0;
+    double n2[3] = { 0.0, 0.0, 0.0 };
+    n2[ax] = sgn;
+    o2[ax] += this->Clip.Plane2Offset * sgn;
+    if (ax == 0)
+    {
+      u2[0] = 0.0;
+      u2[1] = 1.0;
+      u2[2] = 0.0;
+      v2[0] = 0.0;
+      v2[1] = 0.0;
+      v2[2] = 1.0;
+    }
+    else if (ax == 1)
+    {
+      u2[0] = 1.0;
+      u2[1] = 0.0;
+      u2[2] = 0.0;
+      v2[0] = 0.0;
+      v2[1] = 0.0;
+      v2[2] = 1.0;
+    }
+    this->ClipPlane2->SetNormal(n2);
+    this->ClipPlane2->SetOrigin(o2);
+    this->ClipPlanes->AddItem(this->ClipPlane2);
+  }
+
   if (this->Clip.BackfaceColorEnabled)
   {
     if (!this->ClipBackfaceProperty)
@@ -2771,7 +2959,7 @@ void vtkF3DRenderer::ApplyClipping()
   actors->InitTraversal();
   while (vtkActor* actor = actors->GetNextActor())
   {
-    if (actor == this->ClipPlaneActor || actor == this->ClipBorderActor)
+    if (isClipVisual(actor))
     {
       continue;
     }
@@ -2790,6 +2978,7 @@ void vtkF3DRenderer::ApplyClipping()
   }
 
   this->UpdateClipPlaneVisual(u, v);
+  this->UpdateClipPlane2Visual(o2, u2, v2);
 }
 
 //----------------------------------------------------------------------------
@@ -3122,6 +3311,57 @@ void vtkF3DRenderer::SetPropertiesPanelVisible(bool visible)
 }
 
 //----------------------------------------------------------------------------
+void vtkF3DRenderer::EnsurePartMaterialsLoaded() const
+{
+  if (this->PartMaterialsLoaded || !this->Importer)
+  {
+    return;
+  }
+  this->PartMaterialsLoaded = true;
+  for (int i = 0; i < this->Importer->GetImporterInfoCount(); ++i)
+  {
+    auto* gltf = vtkGLTFImporter::SafeDownCast(this->Importer->GetImporterInfo(i).Importer);
+    if (!gltf || !gltf->GetFileName())
+    {
+      continue;
+    }
+    fs::path gltfPath(gltf->GetFileName());
+    fs::path tsvPath = gltfPath.parent_path() / (gltfPath.stem().string() + ".materials.tsv");
+    std::ifstream in(tsvPath);
+    if (!in)
+    {
+      continue;
+    }
+    std::string line;
+    while (std::getline(in, line))
+    {
+      if (line.empty())
+      {
+        continue;
+      }
+      const size_t t1 = line.find('\t');
+      if (t1 == std::string::npos)
+      {
+        continue;
+      }
+      const size_t t2 = line.find('\t', t1 + 1);
+      std::string key = line.substr(0, t1);
+      SourceMaterialMeta meta;
+      if (t2 == std::string::npos)
+      {
+        meta.MaterialName = line.substr(t1 + 1);
+      }
+      else
+      {
+        meta.MaterialName = line.substr(t1 + 1, t2 - t1 - 1);
+        meta.Density = line.substr(t2 + 1);
+      }
+      this->PartMaterialMetadata[key] = std::move(meta);
+    }
+  }
+}
+
+//----------------------------------------------------------------------------
 bool vtkF3DRenderer::GetSelectedPartProperties(PartPropertiesInfo& out) const
 {
   if (!this->Importer)
@@ -3134,6 +3374,7 @@ bool vtkF3DRenderer::GetSelectedPartProperties(PartPropertiesInfo& out) const
     return false;
   }
 
+  this->EnsurePartMaterialsLoaded();
   out = PartPropertiesInfo{};
   out.SelectedNodeCount = static_cast<int>(selected.size());
 
@@ -3167,6 +3408,36 @@ bool vtkF3DRenderer::GetSelectedPartProperties(PartPropertiesInfo& out) const
           out.AssemblyPath += " / ";
         }
         out.AssemblyPath += chain[i];
+      }
+
+      // Lookup SolidWorks material/density by part stem (strip trailing "-123" instance number)
+      if (!this->PartMaterialMetadata.empty())
+      {
+        auto lookupKey = [&](const std::string& name) -> const SourceMaterialMeta*
+        {
+          auto it = this->PartMaterialMetadata.find(name);
+          if (it != this->PartMaterialMetadata.end())
+          {
+            return &it->second;
+          }
+          const size_t dash = name.rfind('-');
+          if (dash != std::string::npos && dash + 1 < name.size() &&
+            std::all_of(name.begin() + dash + 1, name.end(),
+              [](unsigned char c) { return std::isdigit(c) != 0; }))
+          {
+            auto it2 = this->PartMaterialMetadata.find(name.substr(0, dash));
+            if (it2 != this->PartMaterialMetadata.end())
+            {
+              return &it2->second;
+            }
+          }
+          return nullptr;
+        };
+        if (const auto* meta = lookupKey(out.Title))
+        {
+          out.SourceMaterialName = meta->MaterialName;
+          out.SourceDensity = meta->Density;
+        }
       }
     }
   }
@@ -3396,19 +3667,61 @@ void vtkF3DRenderer::EnsureExplodeBackups()
 
   double rootMin[3] = { VTK_DOUBLE_MAX, VTK_DOUBLE_MAX, VTK_DOUBLE_MAX };
   double rootMax[3] = { VTK_DOUBLE_MIN, VTK_DOUBLE_MIN, VTK_DOUBLE_MIN };
-  std::vector<std::pair<vtkActor*, std::array<double, 3>>> actorCenters;
+  struct ActorInfo
+  {
+    vtkActor* Actor;
+    std::array<double, 3> Center;
+    int GroupKey = -1;
+  };
+  std::vector<ActorInfo> actorInfos;
+  std::map<int, std::array<double, 6>> groupBounds;
 
   for (int i = 0; i < this->Importer->GetImporterInfoCount(); ++i)
   {
     const auto& info = this->Importer->GetImporterInfo(i);
     vtkActorCollection* actors = info.Importer->GetImportedActors();
+    vtkDataAssembly* assembly = info.DataAssembly;
     if (!actors)
     {
       continue;
     }
-    actors->InitTraversal();
-    while (vtkActor* actor = actors->GetNextActor())
+
+    // Find top-level subassembly ancestor for each flat_actor_id
+    std::map<int, int> actorToGroup;
+    if (assembly)
     {
+      int effectiveRoot = assembly->GetRootNode();
+      while (assembly->GetNumberOfChildren(effectiveRoot) == 1)
+      {
+        effectiveRoot = assembly->GetChild(effectiveRoot, 0);
+      }
+      for (int topChild : assembly->GetChildNodes(effectiveRoot, false))
+      {
+        const int gKey = (i << 20) + topChild;
+        auto assignGroup = [&](int nodeId)
+        {
+          const int flatId = assembly->GetAttributeOrDefault(nodeId, "flat_actor_id", -1);
+          if (flatId >= 0)
+          {
+            actorToGroup[flatId] = gKey;
+          }
+        };
+        assignGroup(topChild);
+        for (int desc : assembly->GetChildNodes(topChild, true))
+        {
+          assignGroup(desc);
+        }
+      }
+    }
+
+    const int nActors = actors->GetNumberOfItems();
+    for (int flatId = 0; flatId < nActors; ++flatId)
+    {
+      vtkActor* actor = vtkActor::SafeDownCast(actors->GetItemAsObject(flatId));
+      if (!actor)
+      {
+        continue;
+      }
       double b[6];
       actor->GetBounds(b);
       if (b[0] > b[1] || b[2] > b[3] || b[4] > b[5])
@@ -3420,12 +3733,30 @@ void vtkF3DRenderer::EnsureExplodeBackups()
         rootMin[k] = std::min(rootMin[k], b[2 * k]);
         rootMax[k] = std::max(rootMax[k], b[2 * k + 1]);
       }
-      actorCenters.push_back(
-        { actor, { 0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3]), 0.5 * (b[4] + b[5]) } });
+      auto gIt = actorToGroup.find(flatId);
+      const int gKey = (gIt != actorToGroup.end()) ? gIt->second : -1;
+      if (gKey >= 0)
+      {
+        auto gbIt = groupBounds.find(gKey);
+        if (gbIt == groupBounds.end())
+        {
+          groupBounds[gKey] = { b[0], b[1], b[2], b[3], b[4], b[5] };
+        }
+        else
+        {
+          for (int k = 0; k < 3; ++k)
+          {
+            gbIt->second[2 * k] = std::min(gbIt->second[2 * k], b[2 * k]);
+            gbIt->second[2 * k + 1] = std::max(gbIt->second[2 * k + 1], b[2 * k + 1]);
+          }
+        }
+      }
+      actorInfos.push_back(
+        { actor, { 0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3]), 0.5 * (b[4] + b[5]) }, gKey });
     }
   }
 
-  if (actorCenters.empty())
+  if (actorInfos.empty())
   {
     return;
   }
@@ -3433,8 +3764,9 @@ void vtkF3DRenderer::EnsureExplodeBackups()
   const double rootCenter[3] = { 0.5 * (rootMin[0] + rootMax[0]), 0.5 * (rootMin[1] + rootMax[1]),
     0.5 * (rootMin[2] + rootMax[2]) };
 
-  for (const auto& [actor, center] : actorCenters)
+  for (const auto& item : actorInfos)
   {
+    vtkActor* actor = item.Actor;
     ExplodeActorBackup backup;
     backup.OrigWorldMatrix = vtkSmartPointer<vtkMatrix4x4>::New();
     backup.OrigWorldMatrix->DeepCopy(actor->GetMatrix());
@@ -3448,18 +3780,33 @@ void vtkF3DRenderer::EnsureExplodeBackups()
     actor->GetOrientation(backup.OrigOrientation);
     actor->GetScale(backup.OrigScale);
     actor->GetOrigin(backup.OrigOrigin);
-    backup.OffsetDir[0] = center[0] - rootCenter[0];
-    backup.OffsetDir[1] = center[1] - rootCenter[1];
-    backup.OffsetDir[2] = center[2] - rootCenter[2];
+    backup.PartOffsetDir[0] = item.Center[0] - rootCenter[0];
+    backup.PartOffsetDir[1] = item.Center[1] - rootCenter[1];
+    backup.PartOffsetDir[2] = item.Center[2] - rootCenter[2];
+    auto gbIt = groupBounds.find(item.GroupKey);
+    if (gbIt != groupBounds.end())
+    {
+      const auto& gb = gbIt->second;
+      backup.GroupOffsetDir[0] = 0.5 * (gb[0] + gb[1]) - rootCenter[0];
+      backup.GroupOffsetDir[1] = 0.5 * (gb[2] + gb[3]) - rootCenter[1];
+      backup.GroupOffsetDir[2] = 0.5 * (gb[4] + gb[5]) - rootCenter[2];
+    }
+    else
+    {
+      backup.GroupOffsetDir[0] = backup.PartOffsetDir[0];
+      backup.GroupOffsetDir[1] = backup.PartOffsetDir[1];
+      backup.GroupOffsetDir[2] = backup.PartOffsetDir[2];
+    }
     this->ExplodeBackups[actor] = std::move(backup);
   }
 }
 
 //----------------------------------------------------------------------------
-void vtkF3DRenderer::SetExplodeFactor(double factor, int mode)
+void vtkF3DRenderer::SetExplodeFactor(double factor, int mode, bool bySubAssembly)
 {
   this->Explode.Factor = std::clamp(factor, 0.0, 3.0);
   this->Explode.Mode = std::clamp(mode, 0, 3);
+  this->Explode.BySubAssembly = bySubAssembly;
   if (this->Explode.Factor > 0.0)
   {
     this->EnsureExplodeBackups();
@@ -3493,17 +3840,18 @@ void vtkF3DRenderer::SetExplodeFactor(double factor, int mode)
     }
     else
     {
+      const double* dir = this->Explode.BySubAssembly ? backup.GroupOffsetDir : backup.PartOffsetDir;
       double delta[3] = { 0.0, 0.0, 0.0 };
       if (this->Explode.Mode == 0)
       {
-        delta[0] = this->Explode.Factor * backup.OffsetDir[0];
-        delta[1] = this->Explode.Factor * backup.OffsetDir[1];
-        delta[2] = this->Explode.Factor * backup.OffsetDir[2];
+        delta[0] = this->Explode.Factor * dir[0];
+        delta[1] = this->Explode.Factor * dir[1];
+        delta[2] = this->Explode.Factor * dir[2];
       }
       else
       {
         const int axis = this->Explode.Mode - 1;
-        delta[axis] = this->Explode.Factor * backup.OffsetDir[axis];
+        delta[axis] = this->Explode.Factor * dir[axis];
       }
       vtkNew<vtkMatrix4x4> explodedMat;
       explodedMat->DeepCopy(backup.OrigWorldMatrix);
@@ -3552,7 +3900,29 @@ void vtkF3DRenderer::SetExplodeFactor(double factor, int mode)
 //----------------------------------------------------------------------------
 void vtkF3DRenderer::ResetExplode()
 {
-  this->SetExplodeFactor(0.0, this->Explode.Mode);
+  this->SetExplodeFactor(0.0, this->Explode.Mode, this->Explode.BySubAssembly);
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::ResetInteractionCaches()
+{
+  this->SelectedEntries.clear();
+  this->SelectionOutlines.clear();
+  this->OriginalActorMaterials.clear();
+  this->PickLocators.clear();
+  this->AutoColorBackups.clear();
+  this->AutoColorEnabled = false;
+  this->ExplodeBackups.clear();
+  this->Explode.Factor = 0.0;
+  this->SavedBackfaceProperties.clear();
+  this->ClipPlaneActor = nullptr;
+  this->ClipBorderActor = nullptr;
+  this->ClipPlane2Actor = nullptr;
+  this->ClipBorder2Actor = nullptr;
+  this->Clip.OriginInitialized = false;
+  this->Clip.BoundsValid = false;
+  this->PartMaterialsLoaded = false;
+  this->PartMaterialMetadata.clear();
 }
 
 

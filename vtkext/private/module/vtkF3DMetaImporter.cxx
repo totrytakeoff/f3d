@@ -188,6 +188,7 @@ struct vtkF3DMetaImporter::Internals
   std::vector<std::pair<int, int>> SelectedNodes;
   bool Isolated = false;
   std::map<std::pair<int, int>, int> PreIsolateVisibility;
+  std::vector<std::map<std::pair<int, int>, int>> VisibilityUndoStack;
   // Actors related vectors
   std::vector<vtkF3DMetaImporter::ColoringStruct> ColoringActorsAndMappers;
   std::vector<vtkF3DMetaImporter::NormalGlyphsStruct> NormalGlyphsActorsAndMappers;
@@ -444,10 +445,85 @@ bool vtkF3DMetaImporter::IsIsolated() const
 }
 
 //----------------------------------------------------------------------------
+bool vtkF3DMetaImporter::CanUndoVisibility() const
+{
+  return !this->Pimpl->VisibilityUndoStack.empty();
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DMetaImporter::UndoVisibility()
+{
+  if (this->Pimpl->VisibilityUndoStack.empty())
+  {
+    return false;
+  }
+  const auto snapshot = std::move(this->Pimpl->VisibilityUndoStack.back());
+  this->Pimpl->VisibilityUndoStack.pop_back();
+
+  for (int impIdx = 0; impIdx < static_cast<int>(this->Pimpl->Importers.size()); ++impIdx)
+  {
+    auto& info = this->Pimpl->Importers[impIdx];
+    vtkDataAssembly* assembly = info.DataAssembly;
+    vtkActorCollection* actors = info.Importer->GetImportedActors();
+    if (!assembly)
+    {
+      continue;
+    }
+    const int root = assembly->GetRootNode();
+    auto applyVis = [&](int nodeId)
+    {
+      auto it = snapshot.find({ impIdx, nodeId });
+      const int vis = (it != snapshot.end()) ? it->second : 1;
+      assembly->SetAttribute(nodeId, "f3d_visible", vis);
+      const int flatActorId = assembly->GetAttributeOrDefault(nodeId, "flat_actor_id", -1);
+      if (flatActorId >= 0 && actors && flatActorId < actors->GetNumberOfItems())
+      {
+        if (vtkActor* actor = vtkActor::SafeDownCast(actors->GetItemAsObject(flatActorId)))
+        {
+          actor->SetVisibility(vis != 0);
+        }
+      }
+    };
+    applyVis(root);
+    for (int nodeId : assembly->GetChildNodes(root, true))
+    {
+      applyVis(nodeId);
+    }
+  }
+  this->Pimpl->Isolated = false;
+  return true;
+}
+
+//----------------------------------------------------------------------------
 bool vtkF3DMetaImporter::ToggleIsolateSelection()
 {
+  auto captureSnapshot = [this]()
+  {
+    std::map<std::pair<int, int>, int> snap;
+    for (int impIdx = 0; impIdx < static_cast<int>(this->Pimpl->Importers.size()); ++impIdx)
+    {
+      vtkDataAssembly* assembly = this->Pimpl->Importers[impIdx].DataAssembly;
+      if (!assembly)
+      {
+        continue;
+      }
+      const int root = assembly->GetRootNode();
+      snap[{ impIdx, root }] = assembly->GetAttributeOrDefault(root, "f3d_visible", 1);
+      for (int nodeId : assembly->GetChildNodes(root, true))
+      {
+        snap[{ impIdx, nodeId }] = assembly->GetAttributeOrDefault(nodeId, "f3d_visible", 1);
+      }
+    }
+    if (this->Pimpl->VisibilityUndoStack.size() >= 30)
+    {
+      this->Pimpl->VisibilityUndoStack.erase(this->Pimpl->VisibilityUndoStack.begin());
+    }
+    this->Pimpl->VisibilityUndoStack.push_back(std::move(snap));
+  };
+
   if (this->Pimpl->Isolated)
   {
+    captureSnapshot();
     // Restore exact per-node visibility saved before isolation
     for (int impIdx = 0; impIdx < static_cast<int>(this->Pimpl->Importers.size()); ++impIdx)
     {
@@ -486,8 +562,9 @@ bool vtkF3DMetaImporter::ToggleIsolateSelection()
     return false;
   }
 
+  captureSnapshot();
   // Save current per-node visibility before isolating
-  this->Pimpl->PreIsolateVisibility.clear();
+  this->Pimpl->PreIsolateVisibility = this->Pimpl->VisibilityUndoStack.back();
   for (int impIdx = 0; impIdx < static_cast<int>(this->Pimpl->Importers.size()); ++impIdx)
   {
     auto& info = this->Pimpl->Importers[impIdx];
@@ -496,15 +573,8 @@ bool vtkF3DMetaImporter::ToggleIsolateSelection()
     {
       continue;
     }
-    const int root = assembly->GetRootNode();
-    this->Pimpl->PreIsolateVisibility[{ impIdx, root }] =
-      assembly->GetAttributeOrDefault(root, "f3d_visible", 1);
-    for (int nodeId : assembly->GetChildNodes(root, true))
-    {
-      this->Pimpl->PreIsolateVisibility[{ impIdx, nodeId }] =
-        assembly->GetAttributeOrDefault(nodeId, "f3d_visible", 1);
-    }
-    ::SetSubtreeVisibility(assembly, root, info.Importer->GetImportedActors(), false);
+    ::SetSubtreeVisibility(
+      assembly, assembly->GetRootNode(), info.Importer->GetImportedActors(), false);
   }
 
   for (const auto& [impIdx, nodeId] : this->Pimpl->SelectedNodes)
@@ -527,6 +597,27 @@ bool vtkF3DMetaImporter::HideSelectedNodes()
   {
     return false;
   }
+  std::map<std::pair<int, int>, int> snap;
+  for (int impIdx = 0; impIdx < static_cast<int>(this->Pimpl->Importers.size()); ++impIdx)
+  {
+    vtkDataAssembly* assembly = this->Pimpl->Importers[impIdx].DataAssembly;
+    if (!assembly)
+    {
+      continue;
+    }
+    const int root = assembly->GetRootNode();
+    snap[{ impIdx, root }] = assembly->GetAttributeOrDefault(root, "f3d_visible", 1);
+    for (int nodeId : assembly->GetChildNodes(root, true))
+    {
+      snap[{ impIdx, nodeId }] = assembly->GetAttributeOrDefault(nodeId, "f3d_visible", 1);
+    }
+  }
+  if (this->Pimpl->VisibilityUndoStack.size() >= 30)
+  {
+    this->Pimpl->VisibilityUndoStack.erase(this->Pimpl->VisibilityUndoStack.begin());
+  }
+  this->Pimpl->VisibilityUndoStack.push_back(std::move(snap));
+
   for (const auto& [impIdx, nodeId] : this->Pimpl->SelectedNodes)
   {
     if (impIdx >= 0 && impIdx < static_cast<int>(this->Pimpl->Importers.size()) && nodeId >= 0)
@@ -541,6 +632,27 @@ bool vtkF3DMetaImporter::HideSelectedNodes()
 //----------------------------------------------------------------------------
 void vtkF3DMetaImporter::ShowAllNodes()
 {
+  std::map<std::pair<int, int>, int> snap;
+  for (int impIdx = 0; impIdx < static_cast<int>(this->Pimpl->Importers.size()); ++impIdx)
+  {
+    vtkDataAssembly* assembly = this->Pimpl->Importers[impIdx].DataAssembly;
+    if (!assembly)
+    {
+      continue;
+    }
+    const int root = assembly->GetRootNode();
+    snap[{ impIdx, root }] = assembly->GetAttributeOrDefault(root, "f3d_visible", 1);
+    for (int nodeId : assembly->GetChildNodes(root, true))
+    {
+      snap[{ impIdx, nodeId }] = assembly->GetAttributeOrDefault(nodeId, "f3d_visible", 1);
+    }
+  }
+  if (this->Pimpl->VisibilityUndoStack.size() >= 30)
+  {
+    this->Pimpl->VisibilityUndoStack.erase(this->Pimpl->VisibilityUndoStack.begin());
+  }
+  this->Pimpl->VisibilityUndoStack.push_back(std::move(snap));
+
   this->Pimpl->PreIsolateVisibility.clear();
   this->Pimpl->Isolated = false;
   for (auto& info : this->Pimpl->Importers)

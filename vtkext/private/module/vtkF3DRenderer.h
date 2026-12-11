@@ -150,6 +150,7 @@ public:
     bool PlaneVisible = true;
     bool BackfaceColorEnabled = true;
     bool PickToPlace = true;
+    bool AlignToFaceNormal = false;
     bool DragInViewport = false;
     bool Flipped = false;
     bool OriginInitialized = false;
@@ -157,6 +158,10 @@ public:
     double Yaw = 0.0;
     double Pitch = 90.0;
     double Roll = 0.0;
+    bool Plane2Enabled = false;
+    int Plane2Axis = 1; // 0=X, 1=Y, 2=Z
+    bool Plane2Flipped = false;
+    double Plane2Offset = 0.0;
     double Bounds[6] = { -1.0, 1.0, -1.0, 1.0, -1.0, 1.0 };
     bool BoundsValid = false;
   };
@@ -190,7 +195,8 @@ public:
    * Exact ray-triangle pick against visible model actors using cached cell locators.
    * Returns the original model actor (mapping coloring clones back) or nullptr.
    */
-  vtkActor* PickModelActor(int x, int y, double hitPosition[3] = nullptr);
+  vtkActor* PickModelActor(
+    int x, int y, double hitPosition[3] = nullptr, double hitNormal[3] = nullptr);
 
   /**
    * Update the visual highlight and optionally move the camera to the current selection.
@@ -226,6 +232,8 @@ public:
     double Opacity = 1.0;
     double Metallic = 0.0;
     double Roughness = 0.5;
+    std::string SourceMaterialName;
+    std::string SourceDensity;
   };
   bool GetSelectedPartProperties(PartPropertiesInfo& info) const;
   bool GetPropertiesPanelVisible() const;
@@ -239,10 +247,12 @@ public:
     bool PanelVisible = false;
     double Factor = 0.0;
     int Mode = 0; // 0=Radial, 1=X, 2=Y, 3=Z
+    bool BySubAssembly = true;
   };
   ExplodeState& GetExplodeState();
-  void SetExplodeFactor(double factor, int mode);
+  void SetExplodeFactor(double factor, int mode, bool bySubAssembly);
   void ResetExplode();
+  void ResetInteractionCaches();
 
   /**
    * Measurement mode: two clicks on the model surface display the distance between them.
@@ -991,15 +1001,19 @@ private:
   int LastOptionClipAxis = -1;
   double LastOptionClipOffset = 0.0;
   vtkNew<vtkPlane> ClipPlane;
+  vtkNew<vtkPlane> ClipPlane2;
   vtkNew<vtkPlaneCollection> ClipPlanes;
   vtkSmartPointer<vtkActor> ClipPlaneActor;
   vtkSmartPointer<vtkActor> ClipBorderActor;
+  vtkSmartPointer<vtkActor> ClipPlane2Actor;
+  vtkSmartPointer<vtkActor> ClipBorder2Actor;
   vtkSmartPointer<vtkProperty> ClipBackfaceProperty;
   std::map<vtkActor*, vtkSmartPointer<vtkProperty>> SavedBackfaceProperties;
   void ApplyClipping();
   void RestoreClipBackfaces();
   void RefreshClipBounds();
   void UpdateClipPlaneVisual(const double u[3], const double v[3]);
+  void UpdateClipPlane2Visual(const double origin[3], const double u[3], const double v[3]);
 
   struct SelectionEntry
   {
@@ -1033,10 +1047,20 @@ private:
     double OrigOrientation[3] = { 0.0, 0.0, 0.0 };
     double OrigScale[3] = { 1.0, 1.0, 1.0 };
     double OrigOrigin[3] = { 0.0, 0.0, 0.0 };
-    double OffsetDir[3] = { 0.0, 0.0, 0.0 };
+    double PartOffsetDir[3] = { 0.0, 0.0, 0.0 };
+    double GroupOffsetDir[3] = { 0.0, 0.0, 0.0 };
   };
   std::map<vtkActor*, ExplodeActorBackup> ExplodeBackups;
   void EnsureExplodeBackups();
+
+  struct SourceMaterialMeta
+  {
+    std::string MaterialName;
+    std::string Density;
+  };
+  mutable bool PartMaterialsLoaded = false;
+  mutable std::map<std::string, SourceMaterialMeta> PartMaterialMetadata;
+  void EnsurePartMaterialsLoaded() const;
 
   struct MeasurementInternals;
   std::shared_ptr<MeasurementInternals> Measurement;

@@ -891,6 +891,7 @@ def convert_part(source, target, *, mode, use_appearance, tess_bin):
     if catalog is not None:
         import sw_appearance
         sw_appearance.write_report(catalog, Path(target).with_suffix(".appearance.json"))
+        sw_appearance.write_materials_tsv(catalog, Path(target).with_suffix(".materials.tsv"))
 
     sys.stderr.write(
         f"sw_convert：模式={used_mode}，1 个零件，{builder.total_triangles:,} 个三角面，"
@@ -913,6 +914,7 @@ def convert_assembly(source, target, *, mode, use_appearance, tess_bin):
     if use_appearance:
         import sw_appearance
         catalog = sw_appearance.AppearanceCatalog(source, occurrences=occurrences)
+        catalog.prefetch_all()
 
     # Map each leaf path -> list of (verts, indices) bodies and whether body order is B-Rep exact
     leaf_mesh_key = {}       # leaf_path -> shared_key
@@ -1047,6 +1049,7 @@ def convert_assembly(source, target, *, mode, use_appearance, tess_bin):
     if catalog is not None:
         import sw_appearance
         sw_appearance.write_report(catalog, Path(target).with_suffix(".appearance.json"))
+        sw_appearance.write_materials_tsv(catalog, Path(target).with_suffix(".materials.tsv"))
 
     mesh_instances = instance_count - brep_count
     sys.stderr.write(

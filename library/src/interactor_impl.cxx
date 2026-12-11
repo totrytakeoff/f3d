@@ -1289,6 +1289,19 @@ interactor& interactor_impl::initCommands()
     command_documentation_t{ "clip_reset", "reset clipping plane to scene center" });
 
   this->addCommand(
+    "focus_selection",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 0, "focus_selection");
+      if (auto* ren = measurementRenderer())
+      {
+        ren->UpdateSelection(true);
+        this->Internals->RenderRequested = true;
+      }
+    },
+    command_documentation_t{ "focus_selection", "zoom camera to selected part(s)" });
+
+  this->addCommand(
     "measure_report",
     [measurementRenderer, check_args](const std::vector<std::string>& args)
     {
@@ -2020,7 +2033,8 @@ interactor& interactor_impl::initBindings()
   this->addBinding({.Bind = {mod_t::CTRL, "N"}, .Commands = {"toggle model.normal_glyphs.enable"},.Group = "Scene", .DocCallback = std::bind(docTgl, "Normal glyphs", std::cref(opts.model.normal_glyphs.enable)), .Type = f3d::interactor::BindingType::TOGGLE});
   this->addBinding({.Bind = {mod_t::NONE, "O"}, .Commands = {"cycle model.point_sprites.type"},.Group = "Scene", .DocCallback = std::bind(docStr, "Point sprites", std::cref(opts.model.point_sprites.type)), .Type = f3d::interactor::BindingType::CYCLIC});
   this->addBinding({.Bind = {mod_t::NONE, "K"}, .Commands = {"cycle interactor.style"},.Group = "Scene", .DocCallback = std::bind(docStr, "Interaction style", std::cref(opts.interactor.style)), .Type = f3d::interactor::BindingType::CYCLIC});
-  this->addBinding({.Bind = {mod_t::NONE, "F"}, .Commands = {"toggle render.hdri.ambient"},.Group = "Scene", .DocCallback = std::bind(docTgl, "HDRI ambient lighting", std::cref(opts.render.hdri.ambient)), .Type = f3d::interactor::BindingType::TOGGLE});
+  this->addBinding({.Bind = {mod_t::NONE, "F"}, .Commands = {"focus_selection"}, .Group = "Camera", .DocCallback = std::bind(docStr, "Focus selection")});
+  this->addBinding({.Bind = {mod_t::SHIFT, "F"}, .Commands = {"toggle render.hdri.ambient"},.Group = "Scene", .DocCallback = std::bind(docTgl, "HDRI ambient lighting", std::cref(opts.render.hdri.ambient)), .Type = f3d::interactor::BindingType::TOGGLE});
   this->addBinding({.Bind = {mod_t::NONE, "J"}, .Commands = {"cycle render.background.skybox"},.Group = "Scene", .DocCallback = std::bind(docStr, "Skybox mode", std::cref(opts.render.background.skybox)), .Type = f3d::interactor::BindingType::CYCLIC});
   this->addBinding({.Bind = {mod_t::NONE, "L"}, .Commands = {"increase render.light.intensity"}, .Group = "Scene", .DocCallback = std::bind(docDbl, "Increase lights intensity", std::cref(opts.render.light.intensity)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});
   this->addBinding({.Bind = {mod_t::SHIFT, "L"}, .Commands = {"decrease render.light.intensity"}, .Group = "Scene", .DocCallback = std::bind(docDbl, "Decrease lights intensity", std::cref(opts.render.light.intensity)), .Type = f3d::interactor::BindingType::NUMERICAL, .Repeat = true});

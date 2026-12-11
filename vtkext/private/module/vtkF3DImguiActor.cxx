@@ -230,7 +230,7 @@ protected:
         vtkF3DRenderer::SafeDownCast(this->RenderWindow->GetRenderers()->GetFirstRenderer());
       if (renderer)
       {
-        renderer->UpdateSelection(!ctrlHeld);
+        renderer->UpdateSelection(false);
       }
 
       // double-click isolates the selected subtree, double-click again restores pre-isolate state
@@ -260,7 +260,7 @@ protected:
     if (ImGui::IsItemHovered())
     {
       ImGui::SetTooltip(
-        "单击：选中并定位\nCtrl+单击：多选零件\n双击：孤立显示／恢复隔离前\n右键：零件操作菜单\n复选框：显示／隐藏该零件及子件");
+        "单击：选中高亮（按 F 或右键可特写聚焦）\nCtrl+单击：多选零件\n双击：孤立显示／恢复隔离前\n右键：零件操作菜单\n复选框：显示／隐藏该零件及子件");
     }
 
     if (this->ImporterId == this->ScrollImporterId &&
@@ -1253,6 +1253,17 @@ void vtkF3DImguiActor::RenderClip(vtkOpenGLRenderWindow* renWin)
       ImGui::SetTooltip("左键单击模型表面时，将剖面移动到点击位置的切面");
     }
     ImGui::SameLine();
+    ImGui::BeginDisabled(!state.PickToPlace);
+    if (ImGui::Checkbox("对齐面法向", &state.AlignToFaceNormal))
+    {
+      changed = true;
+    }
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("开启后，单击斜面将使剖面法向自动贴合该表面");
+    }
+    ImGui::EndDisabled();
+
     if (ImGui::Checkbox("拖拽视口平移剖面", &state.DragInViewport))
     {
       changed = true;
@@ -1359,6 +1370,54 @@ void vtkF3DImguiActor::RenderClip(vtkOpenGLRenderWindow* renWin)
     {
       ren->SetClipAngles(state.Yaw, state.Pitch, roll);
       changed = true;
+    }
+
+    ImGui::Separator();
+    if (ImGui::Checkbox("启用第二剖面（1/4 剖切）", &state.Plane2Enabled))
+    {
+      ren->UpdateClipping();
+      changed = true;
+    }
+    if (state.Plane2Enabled)
+    {
+      const char* p2Labels[3] = { "X##p2", "Y##p2", "Z##p2" };
+      for (int ax = 0; ax < 3; ++ax)
+      {
+        if (ax > 0)
+        {
+          ImGui::SameLine();
+        }
+        const bool activeAx = (state.Plane2Axis == ax);
+        if (activeAx)
+        {
+          ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.48f, 0.14f, 0.95f));
+        }
+        if (ImGui::SmallButton(p2Labels[ax]))
+        {
+          state.Plane2Axis = ax;
+          ren->UpdateClipping();
+          changed = true;
+        }
+        if (activeAx)
+        {
+          ImGui::PopStyleColor();
+        }
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton("反向##p2"))
+      {
+        state.Plane2Flipped = !state.Plane2Flipped;
+        ren->UpdateClipping();
+        changed = true;
+      }
+      float p2Off = static_cast<float>(state.Plane2Offset);
+      ImGui::SetNextItemWidth(-90.0f);
+      if (ImGui::SliderFloat("第二面偏移", &p2Off, -halfDiag, halfDiag, "%.3f"))
+      {
+        state.Plane2Offset = p2Off;
+        ren->UpdateClipping();
+        changed = true;
+      }
     }
 
     ImGui::Separator();
@@ -1635,6 +1694,14 @@ void vtkF3DImguiActor::RenderContextMenu(vtkOpenGLRenderWindow* renWin)
       ImGui::Separator();
     }
 
+    if (importer->CanUndoVisibility())
+    {
+      if (ImGui::MenuItem("撤销上一步显隐 (Ctrl+Z)"))
+      {
+        importer->UndoVisibility();
+        renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::SceneHierarchyChangedEvent, nullptr);
+      }
+    }
     if (ImGui::MenuItem("显示全部零件"))
     {
       importer->ShowAllNodes();
@@ -1692,6 +1759,18 @@ void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
       }
       ImGui::Text("网格规模：%lld 三角面 / %lld 顶点（%d 对象）", info.TriangleCount,
         info.VertexCount, info.ActorCount);
+      if (!info.SourceMaterialName.empty() || !info.SourceDensity.empty())
+      {
+        ImGui::Separator();
+        if (!info.SourceMaterialName.empty())
+        {
+          ImGui::TextWrapped("原始材料：%s", info.SourceMaterialName.c_str());
+        }
+        if (!info.SourceDensity.empty())
+        {
+          ImGui::Text("材料密度：%s", info.SourceDensity.c_str());
+        }
+      }
       if (info.HasMaterial)
       {
         ImGui::Separator();
@@ -1721,6 +1800,14 @@ void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
              << ")\n";
         }
         ss << "网格：" << info.TriangleCount << " 三角面 / " << info.VertexCount << " 顶点\n";
+        if (!info.SourceMaterialName.empty())
+        {
+          ss << "原始材料：" << info.SourceMaterialName << '\n';
+        }
+        if (!info.SourceDensity.empty())
+        {
+          ss << "材料密度：" << info.SourceDensity << '\n';
+        }
         ImGui::SetClipboardText(ss.str().c_str());
       }
     }
@@ -1763,11 +1850,18 @@ void vtkF3DImguiActor::RenderExplode(vtkOpenGLRenderWindow* renWin)
   if (ImGui::Begin("爆炸视图###ExplodeView", &open,
         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
   {
+    bool bySub = state.BySubAssembly;
+    if (ImGui::Checkbox("按顶层子装配整体爆炸", &bySub))
+    {
+      ren->SetExplodeFactor(state.Factor, state.Mode, bySub);
+      changed = true;
+    }
+
     int mode = state.Mode;
     ImGui::SetNextItemWidth(220.0f);
     if (ImGui::Combo("爆炸方式", &mode, "径向爆炸\0仅 X 轴\0仅 Y 轴\0仅 Z 轴\0"))
     {
-      ren->SetExplodeFactor(state.Factor, mode);
+      ren->SetExplodeFactor(state.Factor, mode, state.BySubAssembly);
       changed = true;
     }
 
@@ -1775,7 +1869,7 @@ void vtkF3DImguiActor::RenderExplode(vtkOpenGLRenderWindow* renWin)
     ImGui::SetNextItemWidth(220.0f);
     if (ImGui::SliderFloat("爆炸系数", &factor, 0.0f, 2.0f, "%.2f"))
     {
-      ren->SetExplodeFactor(factor, state.Mode);
+      ren->SetExplodeFactor(factor, state.Mode, state.BySubAssembly);
       changed = true;
     }
 

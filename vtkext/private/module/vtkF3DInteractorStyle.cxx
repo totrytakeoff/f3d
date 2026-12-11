@@ -134,13 +134,14 @@ void vtkF3DInteractorStyle::PickAndSelect(int x, int y, bool toggleMulti)
       if (toggleMulti)
       {
         importer->ToggleSelectedNode(i, rowNodeId);
-        renderer->UpdateSelection(false);
       }
       else
       {
         importer->SetSelectedNode(i, rowNodeId);
-        renderer->UpdateSelection(true);
       }
+      // Single click highlights and scrolls tree without jarring camera zoom;
+      // press F or use right-click "特写聚焦" to frame the selected part.
+      renderer->UpdateSelection(false);
       this->Interactor->Render();
       return;
     }
@@ -326,9 +327,20 @@ void vtkF3DInteractorStyle::OnKeyPress()
 {
   this->FindPokedRenderer(0, 0);
   auto* renderer = vtkF3DRenderer::SafeDownCast(this->CurrentRenderer);
+  const std::string key = this->Interactor->GetKeySym();
+  if (renderer && this->Interactor->GetControlKey() && (key == "z" || key == "Z"))
+  {
+    if (vtkF3DMetaImporter* importer = renderer->GetMetaImporter();
+        importer && importer->CanUndoVisibility())
+    {
+      importer->UndoVisibility();
+      this->Interactor->InvokeEvent(vtkF3DUserEvents::SceneHierarchyChangedEvent, nullptr);
+      this->Interactor->Render();
+      return;
+    }
+  }
   if (renderer && renderer->GetMeasuring())
   {
-    const std::string key = this->Interactor->GetKeySym();
     if (key == "Escape")
     {
       renderer->SetMeasuring(false);

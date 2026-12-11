@@ -5,8 +5,10 @@ invented for missing source colors. This module never changes document geometry.
 """
 
 from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -219,6 +221,34 @@ class AppearanceCatalog:
             self.records[key] = extract_part(path, configuration)
         return self.records[key]
 
+    def prefetch_all(self):
+        """Extract all unique referenced part appearances in parallel across CPU cores."""
+        tasks = {}
+        for node in self.by_occurrence.values():
+            if node.cache_source is not None:
+                continue
+            candidates = self.files[node.filename.casefold()]
+            if len(candidates) != 1:
+                continue
+            key = (str(candidates[0]), node.configuration.casefold())
+            if key not in self.records and key not in tasks:
+                tasks[key] = (str(candidates[0]), node.configuration)
+        if not tasks:
+            return
+        workers = max(1, min(8, os.cpu_count() or 4, len(tasks)))
+        if workers <= 1 or len(tasks) < 8:
+            for path_str, cfg in tasks.values():
+                self.record(path_str, cfg)
+            return
+        print(f"sw_appearance：正在并行读取 {len(tasks)} 个零件的原始外观（{workers} 进程）…", flush=True)
+        try:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                for key, rec in pool.map(_extract_part_worker, tasks.values(), chunksize=4):
+                    self.records[key] = rec
+        except Exception:
+            for path_str, cfg in tasks.values():
+                self.record(path_str, cfg)
+
     def for_object(self, obj, inherited):
         name = getattr(obj, "SolidWorksOccurrence", "")
         if not name:
@@ -275,6 +305,33 @@ class AppearanceCatalog:
                            "Face overrides are extracted into this report, but not assigned to display triangles.",
                            "PBR metallic and roughness are display approximations; original optical values are retained.",
                            "Texture references are retained; texture images and UV bindings are not recovered."]}
+
+
+def _extract_part_worker(args):
+    path_str, configuration = args
+    return (path_str, configuration.casefold()), extract_part(path_str, configuration)
+
+
+def write_materials_tsv(catalog, destination):
+    """Write a compact part_stem -> material_name, density sidecar for viewer property cards."""
+    rows = {}
+    for record in catalog.records.values():
+        mat = record.get("material") or {}
+        mat_name = (mat.get("name") or "").strip().replace("\t", " ").replace("\n", " ")
+        density = ""
+        physical = mat.get("physical") or {}
+        for k, v in physical.items():
+            if k.upper() == "DENS" or k.casefold() == "density":
+                val = v.get("value") if isinstance(v, dict) else str(v)
+                if val:
+                    density = f"{val} kg/m³"
+                    break
+        if mat_name or density:
+            stem = Path(record["source"]).stem.replace("\t", " ")
+            rows[stem] = (mat_name, density)
+    target = Path(destination)
+    lines = [f"{stem}\t{name}\t{dens}\n" for stem, (name, dens) in sorted(rows.items())]
+    target.write_text("".join(lines), encoding="utf-8")
 
 
 def write_report(catalog, destination):

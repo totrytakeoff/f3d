@@ -100,6 +100,9 @@ jobs:
             -v "$PWD:/src:ro" \
             -v "$PWD/out-arch:/out" \
             archlinux:base-devel bash /src/packaging/aur/build-in-container.sh
+          # The container chowns the bind mount to builder (uid 1000); give it
+          # back to the runner user so tar can write the AUR source archive.
+          sudo chown -R "$(id -u):$(id -g)" out-arch
           tar -C out-arch -czf "out-arch/f3d-clip-${{ needs.meta.outputs.version }}-aur.tar.gz" PKGBUILD .SRCINFO
           ls -lh out-arch/
       - uses: actions/upload-artifact@v4

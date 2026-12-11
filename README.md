@@ -1,12 +1,28 @@
 # f3d 工作项目
 
-项目名称待定，正式工作目录为 `/home/myself/workspace/f3d`。目前基于 F3D 4.0.1 开发，命令和软件包暂沿用 `f3d-clip`，当前发布版本为 `4.0.1-5`。
+项目名称待定，正式工作目录为 `/home/myself/workspace/f3d`。目前基于 F3D 4.0.1 开发，命令和软件包暂沿用 `f3d-clip`，当前包修订为 `4.0.1-6`。
 
 提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、任意方向剖面工具和距离、孔径、夹角和表面间距测量。SolidWorks 输入已内置原生 OpenSW 转换器（模式 A 显示网格直读 / 模式 B OpenSW+OCCT B-Rep 三角化），无需安装 FreeCAD。测量基于显示三角面，精确建模与配合编辑仍在 CAD 中完成。
 
 ## 下载
 
-在 [GitHub Release](https://github.com/totrytakeoff/f3d/releases/tag/v4.0.1-clip5) 下载 x86_64 的 Arch 安装包、AUR 构建文件压缩包、Debian sid 安装包、AppImage 和 SHA-256 校验清单。AUR 压缩包内含 `PKGBUILD` 和 `.SRCINFO`。AppImage 使用 Debian sid 构建，运行取决于目标系统库的兼容性。
+[GitHub Release](https://github.com/totrytakeoff/f3d/releases/tag/v4.0.1-clip6) 提供 x86_64 的 Ubuntu DEB、AppImage、Arch 安装包、AUR 构建文件和 SHA-256 校验清单。
+
+Ubuntu 22.04、24.04、26.04 可以使用同一份 DEB，由 apt 自动安装系统依赖。
+
+```bash
+sudo apt install ./f3d-clip_4.0.1-6_amd64.deb
+f3d-clip
+```
+
+同一份 AppImage 可在这三个版本上免安装启动。文件自带 Python 和 CAD 运行库，启动时自动解包，无需安装 FUSE。
+
+```bash
+chmod +x ./f3d-clip-4.0.1-6-x86_64.AppImage
+./f3d-clip-4.0.1-6-x86_64.AppImage
+```
+
+两种入口都可以在命令末尾传入一个 STEP 或 SolidWorks 文件路径。
 
 ## 本机运行
 
@@ -33,7 +49,7 @@ PKGDEST="$PWD/dist" makepkg -f --nodeps
 
 构建脚本使用 Arch 的开发工具、VTK、OCCT 和 fmt 等依赖。FastFloat 与 gl2ps 的本机构建兼容处理保留在脚本中，必要时下载并解包到 `.deps/`。新运行库发布到 `payload/opt`，随后 `bin/f3d-clip` 即使用本次构建。
 
-Debian 构建使用整个项目根目录作为上下文。
+Ubuntu 构建使用 22.04 容器和锁定的编译工具链、VTK、OpenCASCADE，以整个项目根目录作为上下文。
 
 ```bash
 docker build --network host --build-arg BUILD_JOBS=4 \
@@ -44,7 +60,7 @@ docker cp "$container:/out/." dist/
 docker rm "$container"
 ```
 
-Debian 包使用 sid 环境构建，兼容范围由其实际 libc/VTK/OCCT 依赖决定。历史包与本轮包分别保存在 `dist/legacy/` 和 `dist/`，哈希见对应清单。
+GitHub Actions 从同一份构建产物生成 DEB 和 AppImage。两个包分别在三套 Ubuntu 容器中通过基本安装与渲染检查后，发布工作流才会上传附件。历史包保存在 `dist/legacy/`，本轮产物和校验清单保存在 `dist/4.0.1-6/`。
 
 ## 项目资料
 

@@ -1,0 +1,72 @@
+--- a/src/runtime/runtime.c
++++ b/src/runtime/runtime.c
+@@ -1577,41 +1577,19 @@
+         free(abspath);
+     }
+ 
+-    if (getenv("APPIMAGE_EXTRACT_AND_RUN") != NULL || (arg && strcmp(arg, "appimage-extract-and-run") == 0)) {
+-        char* hexlified_digest = NULL;
+-
+-        // calculate MD5 hash of file, and use it to make extracted directory name "content-aware"
+-        // see https://github.com/AppImage/AppImageKit/issues/841 for more information
+-        {
+-            FILE* f = fopen(appimage_path, "rb");
+-            if (f == NULL) {
+-                perror("Failed to open AppImage file");
+-                exit(EXIT_EXECERROR);
+-            }
+-
+-            Md5Context ctx;
+-            Md5Initialise(&ctx);
+-
+-            char buf[4096];
+-            size_t bytes_read;
+-            while ((bytes_read = fread(buf, sizeof(char), sizeof(buf), f)) > 0) {
+-                Md5Update(&ctx, buf, (uint32_t) bytes_read);
+-            }
+-
+-            MD5_HASH digest;
+-            Md5Finalise(&ctx, &digest);
+-
+-            hexlified_digest = appimage_hexlify((const char*)digest.bytes, sizeof(digest.bytes));
+-        }
+-
+-        char* prefix = malloc(strlen(temp_base) + 20 + strlen(hexlified_digest) + 2);
+-        strcpy(prefix, temp_base);
+-        strcat(prefix, "/appimage_extracted_");
+-        strcat(prefix, hexlified_digest);
+-        free(hexlified_digest);
++    // Extract into a private directory so normal launch also works without FUSE.
++    if (arg == NULL || strncmp(arg, "appimage-", 9) != 0 ||
++        strcmp(arg, "appimage-extract-and-run") == 0) {
++        char prefix[PATH_MAX];
++        const int length = snprintf(prefix, sizeof(prefix), "%s/f3d-clip-XXXXXX", temp_base);
++        if (length < 0 || (size_t)length >= sizeof(prefix) || mkdtemp(prefix) == NULL) {
++            fprintf(stderr, "Failed to create private AppImage directory\n");
++            exit(EXIT_EXECERROR);
++        }
+ 
+         if (!extract_appimage(appimage_path, prefix, NULL, false, verbose)) {
+             fprintf(stderr, "Failed to extract AppImage\n");
++            rm_recursive(prefix);
+             exit(EXIT_EXECERROR);
+         }
+ 
+@@ -1619,6 +1597,7 @@
+         if ((pid = fork()) == -1) {
+             int error = errno;
+             fprintf(stderr, "fork() failed: %s\n", strerror(error));
++            rm_recursive(prefix);
+             exit(EXIT_EXECERROR);
+         } else if (pid == 0) {
+             const char apprun_fname[] = "AppRun";
+@@ -1665,9 +1644,6 @@
+                     status = EXIT_EXECERROR;
+             }
+         }
+-
+-        // template == prefix, must be freed only once
+-        free(prefix);
+ 
+         exit(status);
+     }

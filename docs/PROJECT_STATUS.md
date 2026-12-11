@@ -1,10 +1,18 @@
 # 项目现状
 
-更新于 2026-12-10。正式开发目录为 `/home/myself/workspace/f3d`，分支为 `development`。项目名称待定，当前沿用 f3d-clip 的命令和包名，上游版本为 4.0.1，最新发布的包修订为 5。
+更新于 2026-12-11。正式开发目录为 `/home/myself/workspace/f3d`，分支为 `development`。项目名称待定，当前沿用 f3d-clip 的命令和包名，上游版本为 4.0.1，当前包修订为 6。
 
 ## Linux 发布
 
-`4.0.1-5` 的 Arch、Debian sid 和 AppImage 已由 [GitHub Actions](https://github.com/totrytakeoff/f3d/actions/runs/48727094796) 构建并发布，发布附件还包括 AUR 构建文件和校验清单。Arch 包解包后启动并完成剖面渲染。Debian 包已在 sid 容器内安装并启动。AppImage 的 GitHub 附件哈希与清单一致，本机下载反复中断，启动尚未验证。以下保留迁移阶段的功能和检查记录。
+`4.0.1-5` 使用 Debian sid 构建，查看器二进制要求 `GLIBC_2.38`。`4.0.1-6` 改用 Ubuntu 22.04 构建基线，随包分发 VTK 和 OpenCASCADE。DEB 通过 apt 安装系统依赖。AppImage 自带 Python，执行时解包到临时目录并在退出后清理，免装 FUSE。
+
+| Ubuntu x86_64 | DEB | AppImage |
+|---|---|---|
+| 22.04 | apt 安装、启动、STEP 和 SLDPRT 渲染通过 | 无 FUSE 和系统 Python 启动、STEP 和 SLDPRT 渲染通过 |
+| 24.04 | apt 安装、启动、STEP 和 SLDPRT 渲染通过 | 无 FUSE 和系统 Python 启动、STEP 和 SLDPRT 渲染通过 |
+| 26.04 | apt 安装、启动、STEP 和 SLDPRT 渲染通过 | 无 FUSE 和系统 Python 启动、STEP 和 SLDPRT 渲染通过 |
+
+图形检查使用官方 Ubuntu 容器内的 Xvfb 与 Mesa 软件 OpenGL。发布工作流为两种包分别执行三个版本的基础检查。以下保留早期迁移阶段的功能和检查记录。
 
 ## 已完成能力
 
@@ -20,7 +28,7 @@
 | 测量工具 | 八种模式：两点距离/吸附、三点角度、三点圆、圆边拟合、平面关系、最小表面距离、点到面距离、两孔中心距；点替换、撤销、历史、复制和单位换算 |
 | SW 输入 | 内置原生 OpenSW 转换器（零 FreeCAD 依赖）：模式 A 直读显示网格、模式 B OpenSW+OCCT B-Rep、`auto` 自动回退；共享实例 glTF + 原色外观 |
 | 原始外观 | 默认提取体级原色、透明度和材料元数据，关联到 glTF 渲染；可用 `SWVIEW_SOURCE_APPEARANCE=0` 关闭 |
-| 免安装运行与发布包 | 本机 runner、Arch 包及 Debian sid 容器构建 |
+| 免安装运行与发布包 | 本机 runner、Arch 包、Ubuntu DEB 和 AppImage |
 
 Claude 最后一轮修复了 glTF 的 actor 子节点被折叠、导致树里看不到选中行的问题。正式源码迁移时已包含该修改和 gl2ps 运行库补齐。迁移后的新构建回放同一次 EGA 点击，确认滚动后的树行高亮。
 
@@ -61,6 +69,5 @@ Claude 最后一轮修复了 glTF 的 actor 子节点被折叠、导致树里看
 - 大装配首次转换进度可视化提示。当前原生模式 A 已大幅缩短耗时，B-Rep 批量转换可继续补充 UI 进度条。
 - CAD 引用缓存失效目前依赖路径、大小和修改时间，保留元数据的外部内容修改仍可能需要手动清缓存。
 - FreeCAD 与 F3D 的编辑联动、配合和特征历史回写。这些能力尚未在浏览器中实现。
-- 跨发行版兼容。Debian 包针对 sid 的当前 ABI 构建，stable 和 Ubuntu 的发行验收尚待完成。
 
 `docs/HANDOVER.md`、`docs/TAKEOVER.md` 保留了阶段历史，其中的旧路径、包版本及当时未完成事项需要结合本文判断。迁移后的构建与运行入口见项目根目录 README。

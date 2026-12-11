@@ -1,5 +1,5 @@
 #!/bin/sh
-# stepview — open a STEP/IGES file in f3d-clip, transcoding GBK names to UTF-8 first.
+# Open STEP after converting legacy names to UTF-8.
 set -e
 if [ "$#" -lt 1 ]; then
   echo "用法：stepview <模型.step> [其他查看器选项]" >&2
@@ -8,23 +8,16 @@ fi
 file=$1
 shift
 if [ ! -f "$file" ]; then
-  echo "stepview：找不到文件： $file" >&2
+  echo "stepview：找不到文件：$file" >&2
   exit 1
 fi
+
+self=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/stepview"
 mkdir -p "$cache"
-key=$(sha1sum "$file" | cut -d' ' -f1)
+key=$(sha1sum -- "$file" | cut -d' ' -f1)
 out="$cache/$key.step"
 if [ ! -s "$out" ] || [ "$file" -nt "$out" ]; then
-  python3 /usr/share/f3d-clip/transcode_step.py "$file" "$out"
+  python3 "$self/../share/f3d-clip/transcode_step.py" "$file" "$out"
 fi
-font=""
-for f in /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc \
-         /usr/share/fonts/noto-cjk/NotoSerifCJK-Regular.ttc; do
-  [ -f "$f" ] && font=$f && break
-done
-if [ -n "$font" ]; then
-  exec f3d-clip "$out" --scene-hierarchy --font-file="$font" "$@"
-else
-  exec f3d-clip "$out" --scene-hierarchy "$@"
-fi
+F3D_STEPVIEW_NORMALIZED=1 exec "$self/f3d-clip" "$out" --scene-hierarchy "$@"

@@ -1,101 +1,78 @@
 #!/usr/bin/env bash
-# Build a portable x86_64 AppImage from a staged /opt/f3d-clip + /usr tree.
-# Usage: build-appimage.sh <stage_dir> <out_dir> <version>
+# Build a portable x86_64 AppImage from the same staged files as the Ubuntu DEB.
 set -euo pipefail
 
-STAGE=${1:?usage: build-appimage.sh <stage_dir> <out_dir> <version>}
-OUT=${2:?usage: build-appimage.sh <stage_dir> <out_dir> <version>}
-VERSION=${3:-4.0.1-5}
-
-APPDIR=$(mktemp -d /tmp/f3d-clip-appdir.XXXXXX)
+STAGE=${1:?Usage: build-appimage.sh <stage> <output> <version> <sdk> <runtime directory>}
+OUT=${2:?}
+VERSION=${3:?}
+SDK=${4:?}
+RUNTIME=${5:?}
+ROOT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
+APPDIR=$(mktemp -d)
 trap 'rm -rf "$APPDIR"' EXIT
 
-mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share" "$OUT"
+mkdir -p "$APPDIR/usr" "$OUT"
 cp -a "$STAGE/opt/f3d-clip/." "$APPDIR/usr/"
-cp -a "$STAGE/usr/share/f3d-clip" "$APPDIR/usr/share/"
-cp -a "$STAGE/usr/bin/stepview" "$STAGE/usr/bin/swview" "$APPDIR/usr/bin/"
-chmod 755 "$APPDIR/usr/bin/stepview" "$APPDIR/usr/bin/swview" \
-          "$APPDIR/usr/share/f3d-clip/transcode_step.py" \
-          "$APPDIR/usr/share/f3d-clip/sw_convert.py"
+cp -a "$STAGE/usr/." "$APPDIR/usr/"
+install -Dm644 /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
+  "$APPDIR/usr/share/fonts/NotoSansCJK-Regular.ttc"
+install -Dm644 /usr/share/doc/fonts-noto-cjk/copyright \
+  "$APPDIR/usr/share/doc/f3d-clip/fonts-noto-cjk"
+install -Dm644 "$RUNTIME/LICENSE" "$APPDIR/usr/share/doc/f3d-clip/appimage-runtime"
 
-# Bundle CJK font if available on build host
-mkdir -p "$APPDIR/usr/share/fonts"
-for font in /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
-            /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc; do
-  if [ -f "$font" ]; then
-    cp -L "$font" "$APPDIR/usr/share/fonts/NotoSansCJK-Regular.ttc"
-    break
-  fi
-done
+# The SW and STEP entry points can use the bundled interpreter on a bare system.
+install -m755 "$SDK/bin/python3.11" "$APPDIR/usr/bin/python3.11"
+ln -s python3.11 "$APPDIR/usr/bin/python3"
+mkdir -p "$APPDIR/usr/lib/python3.11"
+tar -C "$SDK/lib/python3.11" --exclude=site-packages --exclude=__pycache__ \
+  --exclude=ensurepip --exclude=test --exclude=turtledemo --exclude=config-3.11-* -cf - . |
+  tar -C "$APPDIR/usr/lib/python3.11" -xf -
+bash "$ROOT/deb/bundle-libs.sh" "$SDK" "$APPDIR/usr"
+ "$SDK/bin/python3" "$ROOT/deb/copy-licenses.py" "$SDK" "$APPDIR/usr" "$APPDIR/usr/share/doc/f3d-clip"
 
-# Bundle non-core shared libraries required by f3d, f3d-step-tess, and bundled .so files
-is_excluded() {
-  case "$(basename "$1")" in
-    linux-vdso.so*|ld-linux*.so*|libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|libresolv.so*|\
-    libGL.so*|libGLX.so*|libGLdispatch.so*|libEGL.so*|libOpenGL.so*|libdrm.so*|libgbm.so*|\
-    libX11.so*|libX11-xcb.so*|libxcb*.so*|libXext.so*|libXrender.so*|libXfixes.so*|libXdamage.so*|\
-    libXxf86vm.so*|libXau.so*|libXdmcp.so*|libwayland-*.so*|libxkbcommon.so*|\
-    libfontconfig.so*|libfreetype.so*|libz.so*|libstdc++.so*|libgcc_s.so*|libgomp.so*|\
-    libdbus-1.so*|libsystemd.so*|libudev.so*)
-      return 0 ;;
-    *) return 1 ;;
+# Keep fallback copies for minimal environments, while preferring the installed
+# desktop libraries so the loader and GPU driver use the same graphics stack.
+mkdir -p "$APPDIR/usr/lib/host-fallback"
+while read -r soname path; do
+  case "$soname" in
+    libGL.so.*|libGLX.so.*|libGLdispatch.so.*|libEGL.so.*|libOpenGL.so.*|\
+    libX11.so.*|libX11-xcb.so.*|libxcb*.so.*|libXext.so.*|libXrender.so.*|\
+    libXfixes.so.*|libXcursor.so.*|libXau.so.*|libXdmcp.so.*|libbsd.so.*|libmd.so.*)
+      cp -L "$path" "$APPDIR/usr/lib/host-fallback/$soname"
+      owner=$(dpkg-query -S "*/$soname" 2>/dev/null | awk -F: 'NR==1 {print $1}') || owner=
+      if [ -f "/usr/share/doc/$owner/copyright" ]; then
+        cp -L "/usr/share/doc/$owner/copyright" "$APPDIR/usr/share/doc/f3d-clip/$owner"
+      fi
+      ;;
   esac
-}
+done < <(ldconfig -p | awk '/=>/ {print $1, $NF}')
 
-collect_libs() {
-  local target=$1
-  ldd "$target" 2>/dev/null | awk '/=> \// {print $3}' | while read -r lib; do
-    [ -f "$lib" ] || continue
-    is_excluded "$lib" && continue
-    local base
-    base=$(basename "$lib")
-    if [ ! -e "$APPDIR/usr/lib/$base" ]; then
-      cp -L "$lib" "$APPDIR/usr/lib/$base"
-    fi
-  done
-}
-
-collect_libs "$APPDIR/usr/bin/f3d"
-collect_libs "$APPDIR/usr/bin/f3d-step-tess"
-# Two passes to catch transitive dependencies of bundled libs
-for _pass in 1 2; do
-  for so in "$APPDIR"/usr/lib/*.so*; do
-    [ -f "$so" ] && collect_libs "$so"
-  done
-done
-
-# Wrapper f3d-clip inside AppDir
-cat > "$APPDIR/usr/bin/f3d-clip" <<'WRAP'
-#!/bin/sh
-HERE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-export LD_LIBRARY_PATH="$HERE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-if [ -f "$HERE/share/fonts/NotoSansCJK-Regular.ttc" ]; then
-  exec "$HERE/bin/f3d" --font-file="$HERE/share/fonts/NotoSansCJK-Regular.ttc" "$@"
-fi
-exec "$HERE/bin/f3d" "$@"
-WRAP
-chmod 755 "$APPDIR/usr/bin/f3d-clip"
-
-# AppRun dispatches .sldprt/.sldasm -> swview, .step/.stp -> stepview, others -> f3d-clip
 cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/bin/sh
 set -e
-HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-export PATH="$HERE/usr/bin:$PATH"
-export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export PATH="$here/usr/bin:$PATH"
+export F3D_CLIP_APPDIR="$here"
 
-if [ "$#" -ge 1 ]; then
-  ext=$(printf '%s' "${1##*.}" | tr 'A-Z' 'a-z')
-  case "$ext" in
-    sldprt|sldasm)
-      exec "$HERE/usr/bin/swview" "$@"
-      ;;
-    step|stp)
-      exec "$HERE/usr/bin/stepview" "$@"
-      ;;
-  esac
+# Ubuntu desktop supplies GLVND/X11. On a bare installation, only expose the
+# individual fallback libraries that the system loader cannot find.
+if [ -n "${APPDIR:-}" ]; then
+  missing=$(ldd "$here/usr/bin/f3d" | awk '/=> not found/ { print $1 }')
+  if [ -n "$missing" ]; then
+    fallback="$here/usr/lib/host-fallback"
+    needed="$here/usr/lib/host-needed"
+    mkdir -p "$needed"
+    installed=$(/sbin/ldconfig -p | awk '/=>/ {print $1}' | sort -u)
+    for library in "$fallback"/*; do
+      name=${library##*/}
+      if ! printf '%s\n' "$installed" | grep -Fxq "$name"; then
+        ln -sf "../host-fallback/$name" "$needed/$name"
+      fi
+    done
+    export LD_LIBRARY_PATH="$needed${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  fi
 fi
-exec "$HERE/usr/bin/f3d-clip" "$@"
+exec "$here/usr/bin/f3d-clip" "$@"
 APPRUN
 chmod 755 "$APPDIR/AppRun"
 
@@ -103,30 +80,14 @@ cat > "$APPDIR/f3d-clip.desktop" <<'DESK'
 [Desktop Entry]
 Type=Application
 Name=F3D-Clip CAD Viewer
-Comment=Fast CAD viewer for STEP and SolidWorks with sectioning and measurement
-Exec=AppRun %F
+Exec=AppRun %f
 Icon=f3d
 Categories=Graphics;3DGraphics;Engineering;
 Terminal=false
 DESK
-
 cp -L "$APPDIR/usr/share/icons/hicolor/256x256/apps/f3d.png" "$APPDIR/f3d.png"
-ln -sf f3d.png "$APPDIR/.DirIcon"
-
-# Ensure appimagetool is available
-APPIMAGETOOL=${APPIMAGETOOL:-appimagetool}
-if ! command -v "$APPIMAGETOOL" >/dev/null 2>&1; then
-  APPIMAGETOOL=/tmp/appimagetool-x86_64.AppImage
-  if [ ! -x "$APPIMAGETOOL" ]; then
-    curl -fSL -o "$APPIMAGETOOL" \
-      https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-    chmod +x "$APPIMAGETOOL"
-  fi
-fi
-
-chmod -R a+rX "$APPDIR"
-chmod 755 "$APPDIR" "$APPDIR/AppRun"
-
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --no-appstream \
+ln -s f3d.png "$APPDIR/.DirIcon"
+chmod 755 "$APPDIR"
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "${APPIMAGETOOL:-appimagetool}" \
+  --runtime-file "$RUNTIME/runtime-x86_64" --no-appstream \
   "$APPDIR" "$OUT/f3d-clip-${VERSION}-x86_64.AppImage"
-ls -lh "$OUT/f3d-clip-${VERSION}-x86_64.AppImage"

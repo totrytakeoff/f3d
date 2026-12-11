@@ -21,17 +21,11 @@ import sys
 import tempfile
 from xml.etree import ElementTree
 
-HERE = Path(__file__).resolve().parent
-VENDOR = HERE / "opensw_vendor"
-for _p in (str(HERE), str(VENDOR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-from display_mesh import TABLE_SIGNATURE, iter_tables, read_table
-from sldprt.assembly import NS, _matrice
-from sldprt.container import ContainerError, open_container
-from sldprt.load import load_model
-from sldprt.step import write_step
+from opensw_vendor.display_mesh import TABLE_SIGNATURE, iter_tables, read_table
+from opensw_vendor.sldprt.assembly import NS, _matrice
+from opensw_vendor.sldprt.container import ContainerError, open_container
+from opensw_vendor.sldprt.load import load_model
+from opensw_vendor.sldprt.step import write_step
 
 DIRECTORY = "FaceTessellations/Directory"
 PREFIX = "FaceTessellations/"

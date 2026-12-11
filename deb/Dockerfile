@@ -1,25 +1,25 @@
-FROM debian:sid
+# syntax=docker/dockerfile:1
+FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake ninja-build git ca-certificates \
-    libvtk9-dev libocct-data-exchange-dev libocct-foundation-dev \
-    libocct-modeling-algorithms-dev libocct-modeling-data-dev \
-    libocct-ocaf-dev libocct-visualization-dev libocct-draw-dev libocct-ivtk-dev \
-    libfmt-dev libhdf5-dev libnetcdf-dev libtbb-dev libgl2ps-dev \
-    libfreetype-dev libpng-dev zlib1g-dev libgl-dev libx11-dev libxcursor-dev \
-    fakeroot dpkg-dev file \
+    binutils bzip2 ca-certificates curl file fonts-noto-cjk git make patchelf \
+    libgl1 libegl1 libopengl0 libx11-6 libxcursor1 libxext6 libxrender1 \
  && rm -rf /var/lib/apt/lists/*
-WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk \
- && rm -rf /var/lib/apt/lists/*
-COPY . /src/f3d
-RUN cmake -S /src/f3d -B /src/build -GNinja -DCMAKE_BUILD_TYPE=Release \
-      -DF3D_PLUGIN_BUILD_OCCT=ON \
-      -DF3D_MODULE_RAYTRACING=OFF -DF3D_MODULE_EXR=OFF -DF3D_MODULE_FFMPEG=OFF
+
+ARG CONDA_CHANNEL=https://conda.anaconda.org/conda-forge
+COPY deb/conda-linux-64.lock /tmp/sdk.lock
+RUN --mount=type=cache,target=/mamba/pkgs \
+    curl -fL --retry 5 https://micro.mamba.pm/api/micromamba/linux-64/2.10.0 -o /tmp/micromamba.tar.bz2 \
+ && echo '9a97976244929bbae28fb1fae504e74a3e7e6d1932870e3a03321f01b7fbd07b  /tmp/micromamba.tar.bz2' | sha256sum -c - \
+ && tar -xjf /tmp/micromamba.tar.bz2 -C /usr/local bin/micromamba \
+ && sed "s|https://conda.anaconda.org/conda-forge|${CONDA_CHANNEL}|" /tmp/sdk.lock > /tmp/channel.lock \
+ && MAMBA_ROOT_PREFIX=/mamba micromamba create -y -p /sdk -f /tmp/channel.lock \
+ && find /mamba/pkgs -type d -path '*/info/licenses' -exec sh -c 'for dir do mkdir -p "/sdk/licenses/$(basename "$(dirname "$(dirname "$dir")")")"; cp -a "$dir/." "/sdk/licenses/$(basename "$(dirname "$(dirname "$dir")")")/"; done' sh {} +
+
 ARG BUILD_JOBS=4
-ARG PKG_VERSION=4.0.1-5
+ARG PKG_VERSION=4.0.1-6
 ENV PKG_VERSION=${PKG_VERSION}
-RUN cmake --build /src/build --parallel "$BUILD_JOBS"
-RUN DESTDIR=/stage cmake --install /src/build --prefix /opt/f3d-clip
-COPY payload/usr /stage/usr
-RUN bash /src/f3d/deb/pack.sh
+WORKDIR /src/f3d
+COPY . .
+RUN BUILD_JOBS="$BUILD_JOBS" bash deb/build.sh /sdk /stage /src/build \
+ && bash deb/pack.sh

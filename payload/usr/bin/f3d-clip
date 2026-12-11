@@ -1,4 +1,29 @@
 #!/bin/sh
-# Wrapper for the patched F3D build installed in /opt/f3d-clip
-export LD_LIBRARY_PATH="/opt/f3d-clip/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec /opt/f3d-clip/bin/f3d "$@"
+set -e
+self=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+case "${1:-}" in
+  -*) ;;
+  *.[sS][lL][dD][pP][rR][tT]|*.[sS][lL][dD][aA][sS][mM])
+    exec "$self/swview" "$@"
+    ;;
+  *.[sS][tT][eE][pP]|*.[sS][tT][pP])
+    # stepview invokes the viewer with the normalized STEP and this guard.
+    if [ "${F3D_STEPVIEW_NORMALIZED:-0}" = 0 ]; then
+      exec "$self/stepview" "$@"
+    fi
+    ;;
+esac
+
+viewer=/opt/f3d-clip/bin/f3d
+if [ -n "${F3D_CLIP_APPDIR:-}" ]; then
+  viewer="$F3D_CLIP_APPDIR/usr/bin/f3d"
+fi
+for font in "$self/../share/fonts/NotoSansCJK-Regular.ttc" \
+            /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
+            /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc; do
+  if [ -f "$font" ]; then
+    exec "$viewer" --font-file="$font" "$@"
+  fi
+done
+exec "$viewer" "$@"

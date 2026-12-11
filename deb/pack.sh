@@ -1,43 +1,34 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
 
-PKG=/pkg
-OUT=/out
-NAME=f3d-clip
-VERSION=${PKG_VERSION:-4.0.1-5}
-rm -rf "$PKG"; mkdir -p "$PKG/DEBIAN" "$OUT"
-cp -a /stage/. "$PKG/"
-chmod 755 "$PKG/usr/bin/f3d-clip" "$PKG/usr/bin/stepview" "$PKG/usr/bin/swview"
-chmod 755 "$PKG/usr/share/f3d-clip/transcode_step.py" "$PKG/usr/share/f3d-clip/sw_convert.py"
-[ -f "$PKG/usr/share/f3d-clip/sw_to_gltf.py" ] && chmod 755 "$PKG/usr/share/f3d-clip/sw_to_gltf.py"
+STAGE=${1:-/stage}
+OUT=${2:-/out}
+VERSION=${PKG_VERSION:-4.0.1-6}
+PKG=$(mktemp -d)
+trap 'rm -rf "$PKG"' EXIT
+mkdir -p "$PKG/DEBIAN" "$OUT"
+cp -a "$STAGE/." "$PKG/"
+chmod 755 "$PKG"
 
-# 计算运行时依赖：ldd 出的库 -> dpkg 包名
-DEPS=$(for f in "$PKG/opt/f3d-clip/bin/f3d" "$PKG/opt/f3d-clip/bin/f3d-step-tess" "$PKG"/opt/f3d-clip/lib/*.so*; do
-         [ -e "$f" ] || continue
-         ldd "$f" 2>/dev/null | awk '{print $3}'
-       done | grep '^/' | sort -u | while read -r lib; do
-         dpkg -S "$lib" 2>/dev/null | cut -d: -f1
-       done | sort -u | grep -v '^$' | paste -sd, -)
+mkdir -p "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/256x256/apps"
+cp "$PKG/opt/f3d-clip/share/icons/hicolor/256x256/apps/f3d.png" \
+  "$PKG/usr/share/icons/hicolor/256x256/apps/f3d-clip.png"
+sed -e 's/^Name=.*/Name=F3D-Clip/' -e 's/^TryExec=.*/TryExec=f3d-clip/' \
+  -e 's/^Exec=.*/Exec=f3d-clip %f/' -e 's/^Icon=.*/Icon=f3d-clip/' \
+  "$PKG/opt/f3d-clip/share/applications/f3d.desktop" > "$PKG/usr/share/applications/f3d-clip.desktop"
 
 cat > "$PKG/DEBIAN/control" <<CTRL
-Package: $NAME
+Package: f3d-clip
 Version: $VERSION
 Section: graphics
 Priority: optional
 Architecture: amd64
 Maintainer: totrytakeoff <totrytakeoff@users.noreply.github.com>
 Installed-Size: $(du -sk "$PKG" | cut -f1)
-Depends: $DEPS, python3, util-linux, fonts-noto-cjk
+Depends: libc6 (>= 2.35), libgl1, libegl1, libopengl0, libgl1-mesa-dri, libglx-mesa0, libegl-mesa0, libx11-6, libxcursor1, libxext6, libxrender1, python3, util-linux, fonts-noto-cjk
 Description: F3D CAD viewer with native SolidWorks support, sectioning, measurement and Chinese UI
- F3D 4.0.1 enhanced for mechanical CAD viewing:
-  - native SolidWorks (.SLDPRT/.SLDASM) viewer without FreeCAD (display mesh + OCCT B-Rep)
-  - Chinese UI, scene hierarchy search, multi-select, right-click context menu, top toolbar
-  - dual-plane arbitrary-angle sectioning with face-normal alignment and backface contrast
-  - 8 measurement modes (distance, angle, circle, rim, planes, gap, point-to-plane, hole-center)
-  - part properties card with SolidWorks material/density, auto-color by part, exploded view
- Built against the distribution VTK/OpenCASCADE.
+ Includes private VTK and OpenCASCADE libraries built for the Ubuntu 22.04
+ runtime baseline.
 CTRL
 
-dpkg-deb --build --root-owner-group "$PKG" "$OUT/${NAME}_${VERSION}_amd64.deb"
-echo "== deps: $DEPS"
-ls -lh "$OUT"
+dpkg-deb --build --root-owner-group -Zxz -z3 "$PKG" "$OUT/f3d-clip_${VERSION}_amd64.deb"

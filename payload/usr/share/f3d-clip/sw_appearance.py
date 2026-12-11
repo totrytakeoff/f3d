@@ -11,15 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
-import sys
 from xml.etree import ElementTree as ET
-
-_HERE = Path(__file__).resolve().parent
-_VENDOR = _HERE / "opensw_vendor"
-for _p in (str(_HERE), str(_VENDOR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
 
 def tag(element):
     return element.tag.rsplit("}", 1)[-1]
@@ -82,8 +74,8 @@ def material_tree(data, configuration):
 
 
 def extract_part(path, configuration=""):
-    from sldprt.container import open_container
-    from sldprt.load import load_model
+    from opensw_vendor.sldprt.container import open_container
+    from opensw_vendor.sldprt.load import load_model
     from sw_convert import FEATURES, saved_configuration
 
     path = Path(path)
@@ -188,7 +180,7 @@ class AppearanceCatalog:
         if self.source.suffix.casefold() == ".sldprt":
             self.main = self.record(self.source, "")
         else:
-            from sldprt.container import open_container
+            from opensw_vendor.sldprt.container import open_container
             from sw_convert import named_leaves, read_occurrences
 
             blob = open_container(self.source, lambda n: n == "ThirdPtyStore/VisualStates").get("ThirdPtyStore/VisualStates")

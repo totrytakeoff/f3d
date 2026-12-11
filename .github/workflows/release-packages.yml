@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Package version (e.g. 4.0.1-5)'
+        description: 'Package version (e.g. 4.0.1-6)'
         required: false
-        default: '4.0.1-5'
+        default: '4.0.1-6'
 
 permissions:
   contents: write
@@ -28,57 +28,63 @@ jobs:
             # Convert v4.0.1-clip5 -> 4.0.1-5
             VER=$(echo "$TAG" | sed -E 's/^v//; s/-clip/-/')
           else
-            VER="${{ github.event.inputs.version || '4.0.1-5' }}"
+            VER="${{ github.event.inputs.version || '4.0.1-6' }}"
             TAG="v${VER%-*}-clip${VER##*-}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-  build-deb:
+  build-ubuntu:
     needs: meta
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build Debian .deb package
+      - name: Build on Ubuntu 22.04
         run: |
           docker build \
             --build-arg BUILD_JOBS="$(nproc)" \
             --build-arg PKG_VERSION="${{ needs.meta.outputs.version }}" \
-            -f deb/Dockerfile -t f3d-clip-deb .
-          mkdir -p out-deb
-          cid=$(docker create f3d-clip-deb)
-          docker cp "$cid:/out/." out-deb/
+            -f deb/Dockerfile -t f3d-clip-ubuntu .
+          mkdir -p out-ubuntu
+          cid=$(docker create f3d-clip-ubuntu)
+          docker cp "$cid:/out/." out-ubuntu/
           docker rm "$cid"
-          ls -lh out-deb/
+      - name: Build AppImage with a FUSE-free runtime
+        run: |
+          docker build -f packaging/appimage/runtime.Dockerfile --output out-runtime .
+          docker run --rm -v "$PWD/out-ubuntu:/packages" -v "$PWD/out-runtime:/runtime:ro" \
+            f3d-clip-ubuntu bash -ec '
+              bash packaging/appimage/get-appimagetool.sh /tmp/appimagetool
+              APPIMAGETOOL=/tmp/appimagetool bash packaging/appimage/build-appimage.sh \
+                /stage /packages "$PKG_VERSION" /sdk /runtime
+            '
       - uses: actions/upload-artifact@v4
         with:
-          name: pkg-deb
-          path: out-deb/*.deb
+          name: pkg-ubuntu
+          path: out-ubuntu/*
 
-  build-appimage:
-    needs: meta
+  verify-ubuntu:
+    needs: [meta, build-ubuntu]
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['22.04', '24.04', '26.04']
+        package: [deb, appimage]
     steps:
       - uses: actions/checkout@v4
-      - name: Build portable AppImage
-        run: |
-          docker build \
-            --build-arg BUILD_JOBS="$(nproc)" \
-            --build-arg PKG_VERSION="${{ needs.meta.outputs.version }}" \
-            -f deb/Dockerfile -t f3d-clip-stage .
-          mkdir -p out-appimage
-          docker run --rm \
-            -v "$PWD/out-appimage:/appimage-out" \
-            f3d-clip-stage bash -c '
-              set -euo pipefail
-              apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
-              bash /src/f3d/packaging/appimage/build-appimage.sh /stage /appimage-out "${PKG_VERSION}"
-            '
-          ls -lh out-appimage/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: pkg-appimage
-          path: out-appimage/*.AppImage
+          name: pkg-ubuntu
+          path: out-ubuntu
+      - name: Install and render in a clean Ubuntu container
+        run: |
+          docker run --rm \
+            -v "$PWD/out-ubuntu:/packages:ro" \
+            -v "$PWD/packaging/ubuntu/smoke.sh:/smoke.sh:ro" \
+            -v "$PWD/packaging/ubuntu/fixture.stp:/fixture.stp:ro" \
+            "ubuntu:${{ matrix.ubuntu }}" bash /smoke.sh \
+            "${{ matrix.package }}" "${{ needs.meta.outputs.version }}"
 
   build-arch-aur:
     needs: meta
@@ -104,7 +110,7 @@ jobs:
             out-arch/*-aur.tar.gz
 
   release:
-    needs: [meta, build-deb, build-appimage, build-arch-aur]
+    needs: [meta, build-ubuntu, verify-ubuntu, build-arch-aur]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -133,6 +139,6 @@ jobs:
 
             ### 安装包
             - **Arch Linux / AUR**：`f3d-clip-${{ needs.meta.outputs.version }}-x86_64.pkg.tar.zst`，以及包含 `PKGBUILD` 和 `.SRCINFO` 的 `f3d-clip-${{ needs.meta.outputs.version }}-aur.tar.gz`
-            - **Debian sid**：`f3d-clip_${{ needs.meta.outputs.version }}_amd64.deb`
-            - **Linux AppImage（免安装，需兼容构建环境的系统库）**：`f3d-clip-${{ needs.meta.outputs.version }}-x86_64.AppImage`
+            - **Ubuntu 22.04 / 24.04 / 26.04（通过 apt 安装）**：`f3d-clip_${{ needs.meta.outputs.version }}_amd64.deb`
+            - **Ubuntu 22.04 / 24.04 / 26.04 AppImage（免安装、无需 FUSE）**：`f3d-clip-${{ needs.meta.outputs.version }}-x86_64.AppImage`
           files: dist-all/*

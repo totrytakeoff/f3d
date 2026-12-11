@@ -1,6 +1,10 @@
 # 项目现状
 
-更新于 2026-12-10。正式开发目录为 `/home/myself/workspace/f3d`，分支为 `development`。项目名称待定，当前沿用 f3d-clip 的命令和包名，上游版本为 4.0.1，本轮包修订为 3。
+更新于 2026-12-10。正式开发目录为 `/home/myself/workspace/f3d`，分支为 `development`。项目名称待定，当前沿用 f3d-clip 的命令和包名，上游版本为 4.0.1，最新发布的包修订为 5。
+
+## Linux 发布
+
+`4.0.1-5` 的 Arch、Debian sid 和 AppImage 已由 [GitHub Actions](https://github.com/totrytakeoff/f3d/actions/runs/48727094796) 构建并发布，发布附件还包括 AUR 构建文件和校验清单。Arch 包解包后启动并完成剖面渲染。Debian 包已在 sid 容器内安装并启动。AppImage 的 GitHub 附件哈希与清单一致，本机下载反复中断，启动尚未验证。以下保留迁移阶段的功能和检查记录。
 
 ## 已完成能力
 

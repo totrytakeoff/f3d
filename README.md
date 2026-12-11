@@ -1,8 +1,12 @@
 # f3d 工作项目
 
-项目名称待定，正式工作目录为 `/home/myself/workspace/f3d`。目前基于 F3D 4.0.1 开发，命令和软件包暂沿用 `f3d-clip`，版本修订为 `4.0.1-3`。
+项目名称待定，正式工作目录为 `/home/myself/workspace/f3d`。目前基于 F3D 4.0.1 开发，命令和软件包暂沿用 `f3d-clip`，当前发布版本为 `4.0.1-5`。
 
 提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、任意方向剖面工具和距离、孔径、夹角和表面间距测量。SolidWorks 输入已内置原生 OpenSW 转换器（模式 A 显示网格直读 / 模式 B OpenSW+OCCT B-Rep 三角化），无需安装 FreeCAD。测量基于显示三角面，精确建模与配合编辑仍在 CAD 中完成。
+
+## 下载
+
+在 [GitHub Release](https://github.com/totrytakeoff/f3d/releases/tag/v4.0.1-clip5) 下载 x86_64 的 Arch 安装包、AUR 构建文件压缩包、Debian sid 安装包、AppImage 和 SHA-256 校验清单。AUR 压缩包内含 `PKGBUILD` 和 `.SRCINFO`。AppImage 使用 Debian sid 构建，运行取决于目标系统库的兼容性。
 
 ## 本机运行
 

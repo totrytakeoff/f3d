@@ -124,6 +124,9 @@ if ! command -v "$APPIMAGETOOL" >/dev/null 2>&1; then
   fi
 fi
 
+chmod -R a+rX "$APPDIR"
+chmod 755 "$APPDIR" "$APPDIR/AppRun"
+
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --no-appstream \
   "$APPDIR" "$OUT/f3d-clip-${VERSION}-x86_64.AppImage"
 ls -lh "$OUT/f3d-clip-${VERSION}-x86_64.AppImage"

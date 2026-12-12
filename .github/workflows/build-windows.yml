@@ -141,7 +141,7 @@ jobs:
             -DF3D_MODULE_RAYTRACING=OFF \
             -DF3D_MODULE_EXR=OFF \
             -DF3D_MODULE_FFMPEG=OFF \
-            -DF3D_WINDOWS_BUILD_CONSOLE_APPLICATION=ON
+            -DF3D_WINDOWS_BUILD_CONSOLE_APPLICATION=OFF
 
       - name: Build F3D-Clip
         shell: bash

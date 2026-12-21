@@ -137,6 +137,7 @@ jobs:
             -DCMAKE_POLICY_DEFAULT_CMP0091=NEW \
             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL \
             -DBUILD_TESTING=OFF \
+            -DF3D_PLUGINS_STATIC_BUILD=ON \
             -DF3D_PLUGIN_BUILD_OCCT=ON \
             -DF3D_MODULE_RAYTRACING=OFF \
             -DF3D_MODULE_EXR=OFF \
@@ -166,10 +167,14 @@ jobs:
           Copy-Item "dependencies\install\bin\*.dll" $bin -Force
           Copy-Item "dependencies\install\lib\*.dll" $bin -Force -ErrorAction SilentlyContinue
 
-          $plugin = Get-ChildItem -Path "build" -Recurse -Filter "f3d-plugin-occt.dll" |
-            Select-Object -First 1
-          if (-not $plugin) { throw "f3d-plugin-occt.dll was not built" }
-          Copy-Item $plugin.FullName (Join-Path $root "lib") -Force
+          # OCCT is registered in f3d.dll when plugins are statically linked.
+          $plugin = Get-Content -Raw (Join-Path $root "share\f3d\plugins\occt.json") | ConvertFrom-Json
+          if ($plugin.type -ne "STATIC" -or $plugin.readers.name -notcontains "STEP") {
+            throw "The installed OCCT plugin must include the static STEP reader"
+          }
+          foreach ($file in @("f3d.exe", "f3d.dll", "vtkext.dll", "f3d-step-tess.exe")) {
+            if (!(Test-Path -PathType Leaf (Join-Path $bin $file))) { throw "Missing $file" }
+          }
 
           Get-ChildItem (Join-Path $root "lib") -File |
             Where-Object { $_.Extension -in ".lib", ".exp" } |

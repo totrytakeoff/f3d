@@ -275,6 +275,23 @@ public:
   MassPropertiesSelectionState GetMassPropertiesSelectionState() const;
   MassPropertiesState GetMassPropertiesStateSignature();
 
+  struct InterferenceResult
+  {
+    bool Valid = false;
+    double VolumeMm3 = 0.0;
+    // "overlap", "containment" or "no-positive-volume".
+    std::string Relation;
+    std::string Message;
+  };
+
+  /**
+   * Positive-volume intersection of exactly two selected OCCT solids using a
+   * non-destructive BRepAlgoAPI_Common. Display meshes without attached OCCT
+   * solids are rejected instead of falling back to bounds or mesh overlap.
+   * Computed on demand only, never per frame.
+   */
+  bool ComputeInterference(InterferenceResult& result, std::string& error);
+
   bool GetAutoColorByPart() const;
   void SetAutoColorByPart(bool enabled);
 

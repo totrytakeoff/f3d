@@ -1481,11 +1481,41 @@ interactor& interactor_impl::initCommands()
       "estimate volume, area, centroid and optional mass/inertia of the selected display mesh" });
 
   this->addCommand(
+    "interference_check",
+    [measurementRenderer](const std::vector<std::string>& args)
+    {
+      if (!args.empty())
+      {
+        throw std::invalid_argument("interference_check: 用法：interference_check（无参数）");
+      }
+      vtkF3DRenderer* ren = measurementRenderer();
+      if (!ren)
+      {
+        throw std::runtime_error("interference_check: 没有可用的视图");
+      }
+      vtkF3DRenderer::InterferenceResult result;
+      std::string error;
+      if (!ren->ComputeInterference(result, error))
+      {
+        throw std::runtime_error(
+          "interference_check: " + (error.empty() ? std::string("无法判断实体干涉") : error));
+      }
+      nlohmann::json json;
+      json["volume_mm3"] = result.VolumeMm3;
+      json["relation"] = result.Relation;
+      json["message"] = result.Message;
+      log::info(json.dump());
+    },
+    command_documentation_t{ "interference_check",
+      "check positive-volume interference of exactly two selected OCCT solids" });
+
+  this->addCommand(
     "select_pick",
     [this, measurementRenderer](const std::vector<std::string>& args)
     {
       int x = 0;
       int y = 0;
+      bool toggleMulti = false;
       auto parseStrictInt = [](const std::string& text, int& value)
       {
         if (text.empty())
@@ -1495,9 +1525,18 @@ interactor& interactor_impl::initCommands()
         const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
         return result.ec == std::errc() && result.ptr == text.data() + text.size();
       };
-      if (args.size() != 2 || !parseStrictInt(args[0], x) || !parseStrictInt(args[1], y))
+      if (args.size() == 3 && args[2] == "toggle")
       {
-        throw std::runtime_error("select_pick: 用法：select_pick x y（整数像素坐标）");
+        toggleMulti = true;
+      }
+      else if (args.size() != 2)
+      {
+        throw std::runtime_error(
+          "select_pick: 用法：select_pick x y [toggle]（整数像素坐标，可选 toggle 切换多选）");
+      }
+      if (!parseStrictInt(args[0], x) || !parseStrictInt(args[1], y))
+      {
+        throw std::runtime_error("select_pick: 用法：select_pick x y [toggle]（整数像素坐标）");
       }
       vtkF3DRenderer* ren = measurementRenderer();
       if (!ren)
@@ -1523,9 +1562,12 @@ interactor& interactor_impl::initCommands()
       vtkActor* modelActor = ren->PickModelActor(x, y);
       if (!modelActor)
       {
-        importer->ClearSelection();
-        ren->UpdateSelection(false);
-        this->Internals->RenderRequested = true;
+        if (!toggleMulti)
+        {
+          importer->ClearSelection();
+          ren->UpdateSelection(false);
+          this->Internals->RenderRequested = true;
+        }
         return;
       }
       int importerIndex = -1;
@@ -1534,12 +1576,20 @@ interactor& interactor_impl::initCommands()
       {
         throw std::runtime_error("select_pick: 无法将拾取到的对象映射到模型节点");
       }
-      importer->SetSelectedNode(importerIndex, rowNodeId);
+      if (toggleMulti)
+      {
+        importer->ToggleSelectedNode(importerIndex, rowNodeId);
+      }
+      else
+      {
+        importer->SetSelectedNode(importerIndex, rowNodeId);
+      }
       ren->UpdateSelection(false);
       this->Internals->RenderRequested = true;
     },
-    command_documentation_t{ "select_pick x y",
-      "select the model part at display pixel coordinates (origin bottom left)" });
+    command_documentation_t{ "select_pick x y [toggle]",
+      "select the model part at display pixel coordinates (origin bottom left); "
+      "optional toggle switches multi-selection like Ctrl+click" });
 
   this->addCommand(
     "benchmark_cad",

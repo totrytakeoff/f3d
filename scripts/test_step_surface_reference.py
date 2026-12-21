@@ -2,11 +2,12 @@
 """Compare STEP surface gaps with analytic answers and separate solid volumes.
 
 Run with python3 -B scripts/test_step_surface_reference.py (requires DRAWEXE).
-The viewer currently supplies the surface result. The solid intersection volume
-is an independent reference produced by OCCT DRAW, not a viewer capability.
+The viewer measures surface distance and solid intersection independently.
+Compare against analytic answers and the standalone OCCT DRAW reference.
 """
 
 import argparse
+import json
 import math
 from pathlib import Path
 import re
@@ -37,6 +38,10 @@ def cases():
     yield ("rotated", "box a -10 -1 0 20 2 4\nbox b -10 2 0 20 2 4\n"
            "trotate a b 0 0 0 0 0 1 45", (0, 0, 4), (400, 400), (368, 432),
            1, 0, False)
+    # Two strips crossing at 45 degrees. Intersection area = width² / sin(45°).
+    yield ("crossed", "box a -10 -2 0 20 4 4\nbox b -10 -2 0 20 4 4\n"
+           "trotate b 0 0 0 0 0 1 45", (0, 0, 4), (280, 400), (480, 480),
+           0, 64 * math.sqrt(2), False)
 
 
 def run_case(draw, viewer, directory, case):
@@ -51,14 +56,19 @@ def run_case(draw, viewer, directory, case):
     result = re.search(rf"Mass\s*:\s*({NUMBER})", draw_log)
     if not result or not model.is_file():
         raise AssertionError(f"{name}: DRAW failed to build reference\n{draw_log}")
-    check(float(result[1]), volume, f"{name} common volume")
+    # DRAW prints the reference volume with six significant digits.
+    check(float(result[1]), float(f"{volume:.6g}"), f"{name} common volume")
 
     script = directory / f"{name}.txt"
     clip = "clip_axis -z\nclip_origin 0 0 0\n" if clipped else ""
-    script.write_text(f"measure_mode gap\nmeasure_pick {first[0]} {first[1]}\n"
+    script.write_text(f"select_pick {first[0]} {first[1]}\n"
+                      f"{clip}select_pick {second[0]} {second[1]} toggle\n"
+                      "interference_check\ninterference_check\nclip_axis off\n"
+                      f"measure_mode gap\nmeasure_pick {first[0]} {first[1]}\n"
                       f"{clip}measure_pick {second[0]} {second[1]}\nmeasure_report\n",
                       encoding="utf-8")
     x, y, z = focus
+    original = model.read_bytes()
     log = subprocess.run([
         str(viewer), str(model), "--resolution=800,800",
         f"--camera-position={x},{y},{z+100}", f"--camera-focal-point={x},{y},{z}",
@@ -66,11 +76,57 @@ def run_case(draw, viewer, directory, case):
         f"--command-script={script}", f"--output={directory / (name + '.png')}"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         timeout=60, check=True).stdout
+    if model.read_bytes() != original:
+        raise AssertionError(f"{name}: source STEP changed")
+    results = []
+    for line in log.splitlines():
+        if '"volume_mm3"' in line:
+            row, _ = json.JSONDecoder().raw_decode(line[line.index("{"):])
+            results.append(row)
+    if len(results) != 2 or results[0] != results[1]:
+        raise AssertionError(f"{name}: missing or inconsistent solid results\n{log}")
+    check(results[0]["volume_mm3"], volume, f"{name} viewer volume")
+    relation = "containment" if name == "nested" else (
+        "overlap" if volume > 0 else "no-positive-volume")
+    if results[0]["relation"] != relation:
+        raise AssertionError(f"{name}: expected {relation}, got {results[0]}")
     measured = re.search(rf"距离：({NUMBER}) mm", log)
     if not measured or "几何来源：OCCT 曲面" not in log:
         raise AssertionError(f"{name}: missing OCCT surface result\n{log}")
     check(float(measured[1]), gap, f"{name} gap")
-    print(f"PASS {name}: viewer gap {gap} mm, DRAW common volume {volume} mm³")
+    print(f"PASS {name}: gap {gap} mm, common volume {volume:g} mm³")
+
+
+def check_rejections(viewer, directory):
+    step = directory / "overlap.step"
+    camera = ["--resolution=800,800", "--camera-position=10,5,110",
+              "--camera-focal-point=10,5,10", "--camera-view-up=0,1,0",
+              "--camera-view-angle=30", "--camera-orthographic=false"]
+    one = "select_pick 278 400\n"
+    add = "select_pick 464 400 toggle\n"
+    tests = [
+        ("none", "", "interference_check"),
+        ("one", one, "interference_check"),
+        ("toggle-off", one + add + add, "interference_check"),
+        ("invalid-toggle", one + "select_pick 464 400 extra\n", "select_pick"),
+        ("unknown-units", one + add + "measure_units model\n", "输入单位未知"),
+        ("mesh", "measure_units mm\nselect_pick 380 500\nselect_pick 720 500 toggle\n",
+         "显示网格"),
+    ]
+    for name, prefix, message in tests:
+        model, options = step, camera
+        if name == "mesh":
+            model = ROOT / "testing/measurements/fixture.gltf"
+            options = ["--camera-index=0", "--resolution=1600,1000"]
+        script = directory / f"{name}.txt"
+        script.write_text(prefix + "interference_check\n", encoding="utf-8")
+        proc = subprocess.run([
+            str(viewer), str(model), *options, f"--command-script={script}",
+            f"--output={directory / (name + '.png')}"], stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, timeout=60)
+        if proc.returncode != 1 or message not in proc.stdout or '"volume_mm3"' in proc.stdout:
+            raise AssertionError(f"{name}: expected a command error\n{proc.stdout}")
+        print(f"PASS reject {name}")
 
 
 def main():
@@ -81,6 +137,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="f3d-step-reference-") as root:
         for case in cases():
             run_case(args.draw, args.viewer.resolve(), Path(root), case)
+        check_rejections(args.viewer.resolve(), Path(root))
 
 
 if __name__ == "__main__":

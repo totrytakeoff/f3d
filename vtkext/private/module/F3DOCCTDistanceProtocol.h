@@ -4,6 +4,7 @@
 #include <vtkDataArray.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace F3DOCCTDistanceProtocol
@@ -15,7 +16,10 @@ namespace F3DOCCTDistanceProtocol
 inline constexpr const char* MarkerArrayName = "F3DOCCTShapeRef";
 inline constexpr const char* CommandClassName = "vtkF3DOCCTShapeDistanceCommand";
 inline constexpr unsigned long CommandEventId = 0x3f3d1901UL;
+inline constexpr unsigned long InterferenceCommandEventId = 0x3f3d1902UL;
 inline constexpr double Tolerance = 1e-7;
+inline constexpr std::size_t MaxInterferenceFaces = 50000;
+inline constexpr std::size_t MaxInterferenceEdges = 200000;
 
 enum class Status : int
 {
@@ -23,7 +27,9 @@ enum class Status : int
   NoShape,
   UnsupportedData,
   UnsupportedTransform,
-  ComputationFailed
+  ComputationFailed,
+  InvalidShape,
+  ComplexityExceeded
 };
 
 struct Request
@@ -37,6 +43,12 @@ struct Request
   double Distance = 0;
   std::array<double, 3> PointA{};
   std::array<double, 3> PointB{};
+  // Interference results are in model units cubed; the renderer converts to
+  // millimetres cubed using the declared input unit.
+  double CommonVolume = 0.0;
+  double VolumeA = 0.0;
+  double VolumeB = 0.0;
+  double VolumeTolerance = 0.0;
 };
 }
 #endif

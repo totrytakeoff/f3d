@@ -1899,6 +1899,13 @@ void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
     clearMassResult();
     this->MassDensity[0] = '\0';
   };
+  auto clearInterferenceResult = [this]()
+  {
+    this->InterferenceHasResult = false;
+    this->InterferenceResult = {};
+    this->InterferenceError.clear();
+    this->InterferenceStateInitialized = false;
+  };
 
   // Selection/model revision tracking runs even while the panel is hidden, so
   // closing and reopening it never revives a stale result or hand-typed density.
@@ -1915,6 +1922,22 @@ void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
     if (state != this->MassState)
     {
       clearMassResult();
+    }
+  }
+  if (!this->InterferenceSelectionStateInitialized ||
+    selectionState != this->InterferenceSelectionState)
+  {
+    this->InterferenceSelectionState = selectionState;
+    this->InterferenceSelectionStateInitialized = true;
+    clearInterferenceResult();
+  }
+  else if ((this->InterferenceHasResult || !this->InterferenceError.empty()) &&
+    this->InterferenceStateInitialized)
+  {
+    const auto state = ren->GetMassPropertiesStateSignature();
+    if (state != this->InterferenceState)
+    {
+      clearInterferenceResult();
     }
   }
 
@@ -1943,12 +1966,14 @@ void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
     ImGui::BeginChild("##PartPropertiesScroll", ImVec2(0.0f, scrollHeight), false,
       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_HorizontalScrollbar);
     vtkF3DRenderer::PartPropertiesInfo info;
+    int selectedNodeCount = 0;
     if (!ren->GetSelectedPartProperties(info))
     {
       ImGui::TextDisabled("请在视口或装配树中选择一个或多个零件");
     }
     else
     {
+      selectedNodeCount = info.SelectedNodeCount;
       ImGui::TextWrapped("%s", info.Title.c_str());
       if (!info.AssemblyPath.empty())
       {
@@ -2016,83 +2041,131 @@ void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
       }
     }
 
-    ImGui::Separator();
-    ImGui::TextUnformatted("体积 / 质量估算");
-    ImGui::TextDisabled("选中显示网格 · 均匀密度（kg/m³，可留空）");
-    ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::InputTextWithHint("##mass_density", "密度 kg/m³（可选，留空表示无密度）",
-          this->MassDensity, IM_ARRAYSIZE(this->MassDensity)))
+    if (selectedNodeCount == 1)
     {
-      clearMassResult();
-    }
-    if (ImGui::IsItemHovered())
-    {
-      ImGui::SetTooltip("手动输入均匀密度（kg/m³）；留空表示无密度。不会从材料或旧数据推断，"
-                        "切换选择后清空。");
-    }
-    if (ImGui::Button("估算体积 / 质量"))
-    {
-      std::optional<double> density;
-      std::string parseError;
-      if (!ParseMassDensityText(this->MassDensity, density, parseError))
+      ImGui::Separator();
+      ImGui::TextUnformatted("体积 / 质量估算");
+      ImGui::TextDisabled("选中显示网格 · 均匀密度（kg/m³，可留空）");
+      ImGui::SetNextItemWidth(-1.0f);
+      if (ImGui::InputTextWithHint("##mass_density", "密度 kg/m³（可选，留空表示无密度）",
+            this->MassDensity, IM_ARRAYSIZE(this->MassDensity)))
       {
-        this->MassHasResult = false;
-        this->MassResult = {};
-        this->MassError = parseError;
+        clearMassResult();
       }
-      else
+      if (ImGui::IsItemHovered())
       {
-        F3DMassProperties::Result result;
-        std::string error;
-        if (ren->EstimateMassProperties(density, result, error))
+        ImGui::SetTooltip("手动输入均匀密度（kg/m³）；留空表示无密度。不会从材料或旧数据推断，"
+                          "切换选择后清空。");
+      }
+      if (ImGui::Button("估算体积 / 质量"))
+      {
+        std::optional<double> density;
+        std::string parseError;
+        if (!ParseMassDensityText(this->MassDensity, density, parseError))
         {
-          this->MassResult = result;
-          this->MassHasResult = true;
-          this->MassError.clear();
+          this->MassHasResult = false;
+          this->MassResult = {};
+          this->MassError = parseError;
         }
         else
         {
-          this->MassResult = {};
-          this->MassHasResult = false;
-          this->MassError = error.empty() ? "无法估算体积与质量" : error;
+          F3DMassProperties::Result result;
+          std::string error;
+          if (ren->EstimateMassProperties(density, result, error))
+          {
+            this->MassResult = result;
+            this->MassHasResult = true;
+            this->MassError.clear();
+          }
+          else
+          {
+            this->MassResult = {};
+            this->MassHasResult = false;
+            this->MassError = error.empty() ? "无法估算体积与质量" : error;
+          }
         }
+        this->MassSelectionState = ren->GetMassPropertiesSelectionState();
+        this->MassSelectionStateInitialized = true;
+        this->MassState = ren->GetMassPropertiesStateSignature();
+        this->MassStateInitialized = true;
       }
-      this->MassSelectionState = ren->GetMassPropertiesSelectionState();
-      this->MassSelectionStateInitialized = true;
-      this->MassState = ren->GetMassPropertiesStateSignature();
-      this->MassStateInitialized = true;
-    }
-    if (!this->MassError.empty())
-    {
-      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.35f, 1.0f));
-      ImGui::TextWrapped("%s", this->MassError.c_str());
-      ImGui::PopStyleColor();
-    }
-    if (this->MassHasResult && this->MassResult.Valid)
-    {
-      const F3DMassProperties::Result& result = this->MassResult;
-      ImGui::Text("表面积：%s mm²", FormatMassNumber(result.SurfaceAreaMm2).c_str());
-      ImGui::Text("体积：%s mm³", FormatMassNumber(result.VolumeMm3).c_str());
-      ImGui::Text("世界质心：(%s, %s, %s) mm", FormatMassNumber(result.CentroidMm[0]).c_str(),
-        FormatMassNumber(result.CentroidMm[1]).c_str(),
-        FormatMassNumber(result.CentroidMm[2]).c_str());
-      if (result.HasDensity)
+      if (!this->MassError.empty())
       {
-        ImGui::Text("密度：%s kg/m³", FormatMassNumber(result.DensityKgPerM3).c_str());
-        ImGui::Text("质量：%s kg", FormatMassNumber(result.MassKg).c_str());
-        ImGui::TextUnformatted("质心惯性矩阵 (kg·mm²)：");
-        ImGui::Text("  [ %s  %s  %s ]", FormatMassNumber(result.Ixx).c_str(),
-          FormatMassNumber(result.Ixy).c_str(), FormatMassNumber(result.Ixz).c_str());
-        ImGui::Text("  [ %s  %s  %s ]", FormatMassNumber(result.Ixy).c_str(),
-          FormatMassNumber(result.Iyy).c_str(), FormatMassNumber(result.Iyz).c_str());
-        ImGui::Text("  [ %s  %s  %s ]", FormatMassNumber(result.Ixz).c_str(),
-          FormatMassNumber(result.Iyz).c_str(), FormatMassNumber(result.Izz).c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.35f, 1.0f));
+        ImGui::TextWrapped("%s", this->MassError.c_str());
+        ImGui::PopStyleColor();
       }
-      else
+      if (this->MassHasResult && this->MassResult.Valid)
       {
-        ImGui::TextDisabled("质量与质心惯性矩阵：未计算（未提供密度）");
+        const F3DMassProperties::Result& result = this->MassResult;
+        ImGui::Text("表面积：%s mm²", FormatMassNumber(result.SurfaceAreaMm2).c_str());
+        ImGui::Text("体积：%s mm³", FormatMassNumber(result.VolumeMm3).c_str());
+        ImGui::Text("世界质心：(%s, %s, %s) mm", FormatMassNumber(result.CentroidMm[0]).c_str(),
+          FormatMassNumber(result.CentroidMm[1]).c_str(),
+          FormatMassNumber(result.CentroidMm[2]).c_str());
+        if (result.HasDensity)
+        {
+          ImGui::Text("密度：%s kg/m³", FormatMassNumber(result.DensityKgPerM3).c_str());
+          ImGui::Text("质量：%s kg", FormatMassNumber(result.MassKg).c_str());
+          ImGui::TextUnformatted("质心惯性矩阵 (kg·mm²)：");
+          ImGui::Text("  [ %s  %s  %s ]", FormatMassNumber(result.Ixx).c_str(),
+            FormatMassNumber(result.Ixy).c_str(), FormatMassNumber(result.Ixz).c_str());
+          ImGui::Text("  [ %s  %s  %s ]", FormatMassNumber(result.Ixy).c_str(),
+            FormatMassNumber(result.Iyy).c_str(), FormatMassNumber(result.Iyz).c_str());
+          ImGui::Text("  [ %s  %s  %s ]", FormatMassNumber(result.Ixz).c_str(),
+            FormatMassNumber(result.Iyz).c_str(), FormatMassNumber(result.Izz).c_str());
+        }
+        else
+        {
+          ImGui::TextDisabled("质量与质心惯性矩阵：未计算（未提供密度）");
+        }
+        ImGui::TextDisabled("均匀密度；基于显示网格；未检测自交；剖切不截断原始几何。");
       }
-      ImGui::TextDisabled("均匀密度；基于显示网格；未检测自交；剖切不截断原始几何。");
+    }
+
+    ImGui::Separator();
+    ImGui::TextUnformatted("实体干涉检查");
+    if (selectedNodeCount != 2)
+    {
+      ImGui::TextWrapped("按住 Ctrl 点击两件，检查实体干涉。");
+    }
+    else
+    {
+      ImGui::TextWrapped("仅支持两个闭合的 CAD 实体。");
+      if (ImGui::Button("检查实体干涉"))
+      {
+        vtkF3DRenderer::InterferenceResult result;
+        std::string error;
+        if (ren->ComputeInterference(result, error))
+        {
+          this->InterferenceResult = result;
+          this->InterferenceHasResult = true;
+          this->InterferenceError.clear();
+        }
+        else
+        {
+          this->InterferenceResult = {};
+          this->InterferenceHasResult = false;
+          this->InterferenceError = error.empty() ? "无法判断实体干涉" : error;
+        }
+        this->InterferenceSelectionState = ren->GetMassPropertiesSelectionState();
+        this->InterferenceSelectionStateInitialized = true;
+        this->InterferenceState = ren->GetMassPropertiesStateSignature();
+        this->InterferenceStateInitialized = true;
+      }
+      if (!this->InterferenceError.empty())
+      {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.35f, 1.0f));
+        ImGui::TextWrapped("%s", this->InterferenceError.c_str());
+        ImGui::PopStyleColor();
+      }
+      if (this->InterferenceHasResult && this->InterferenceResult.Valid)
+      {
+        ImGui::Text(
+          "交集体积：%s mm³", FormatMassNumber(this->InterferenceResult.VolumeMm3).c_str());
+        ImGui::TextWrapped("%s", this->InterferenceResult.Message.c_str());
+        ImGui::TextWrapped("按内核容差判断，显示网格不参与计算。");
+      }
     }
     ImGui::EndChild();
   }

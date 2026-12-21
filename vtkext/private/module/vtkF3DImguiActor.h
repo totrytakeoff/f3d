@@ -181,6 +181,17 @@ private:
   vtkF3DRenderer::MassPropertiesSelectionState MassSelectionState;
   bool MassStateInitialized = false;
   vtkF3DRenderer::MassPropertiesState MassState;
+
+  // Solid interference is computed only on demand for exactly two selected
+  // parts. Results are cleared when selection, model, units, matrix or
+  // explode state changes so stale volumes are never shown.
+  bool InterferenceHasResult = false;
+  vtkF3DRenderer::InterferenceResult InterferenceResult;
+  std::string InterferenceError;
+  bool InterferenceSelectionStateInitialized = false;
+  vtkF3DRenderer::MassPropertiesSelectionState InterferenceSelectionState;
+  bool InterferenceStateInitialized = false;
+  vtkF3DRenderer::MassPropertiesState InterferenceState;
 };
 
 #endif

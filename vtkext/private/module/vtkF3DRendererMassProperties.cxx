@@ -2,20 +2,25 @@
 
 #include "F3DMassProperties.h"
 #include "F3DMeasurementTools.h"
+#include "F3DOCCTDistanceProtocol.h"
 #include "vtkF3DMetaImporter.h"
 
 #include <vtkActor.h>
 #include <vtkActorCollection.h>
 #include <vtkCellType.h>
+#include <vtkCommand.h>
 #include <vtkDataAssembly.h>
+#include <vtkFieldData.h>
 #include <vtkIdList.h>
 #include <vtkImporter.h>
 #include <vtkMatrix4x4.h>
 #include <vtkNew.h>
 #include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
+#include <vtkTypeUInt64Array.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -100,6 +105,51 @@ bool ApplyActorMatrix(vtkMatrix4x4* matrix, const double input[3], double output
     }
   }
   return true;
+}
+
+bool FindOCCTShapeCommand(vtkPolyData* data, vtkTypeUInt64Array*& marker, vtkCommand*& command)
+{
+  marker = nullptr;
+  command = nullptr;
+  if (!data)
+  {
+    return false;
+  }
+  marker = vtkTypeUInt64Array::SafeDownCast(
+    data->GetFieldData()->GetArray(F3DOCCTDistanceProtocol::MarkerArrayName));
+  if (!marker || marker->GetNumberOfComponents() != 1 || marker->GetNumberOfTuples() != 1)
+  {
+    return false;
+  }
+  const vtkTypeUInt64 tag = marker->GetValue(0);
+  const unsigned long shortTag = static_cast<unsigned long>(tag);
+  if (static_cast<vtkTypeUInt64>(shortTag) != tag)
+  {
+    return false;
+  }
+  command = marker->GetCommand(shortTag);
+  return command && command->IsA(F3DOCCTDistanceProtocol::CommandClassName);
+}
+
+const char* OCCTInterferenceReason(F3DOCCTDistanceProtocol::Status status)
+{
+  switch (status)
+  {
+    case F3DOCCTDistanceProtocol::Status::NoShape:
+      return "缺少 OCCT 实体形体";
+    case F3DOCCTDistanceProtocol::Status::UnsupportedData:
+      return "OCCT 实体数据无效或不可用";
+    case F3DOCCTDistanceProtocol::Status::UnsupportedTransform:
+      return "变换矩阵非刚性、奇异或不受支持";
+    case F3DOCCTDistanceProtocol::Status::ComputationFailed:
+      return "OCCT 布尔运算失败或结果无效";
+    case F3DOCCTDistanceProtocol::Status::InvalidShape:
+      return "所选形体不是单一有效闭合实体";
+    case F3DOCCTDistanceProtocol::Status::ComplexityExceeded:
+      return "实体几何过于复杂，超过面数或边数上限";
+    default:
+      return "OCCT 实体数据不可用";
+  }
 }
 }
 
@@ -347,6 +397,215 @@ bool vtkF3DRenderer::EstimateMassProperties(const std::optional<double>& density
 }
 
 //----------------------------------------------------------------------------
+bool vtkF3DRenderer::ComputeInterference(InterferenceResult& result, std::string& error)
+{
+  result = {};
+  error.clear();
+  const auto fail = [&](const std::string& message)
+  {
+    error = message;
+    return false;
+  };
+
+  if (!this->Importer)
+  {
+    return fail("没有可用的模型，无法判断实体干涉");
+  }
+  if (this->Explode.Factor > ExplodeFactorTolerance)
+  {
+    return fail("爆炸视图状态下无法判断实体干涉，请先复位归位");
+  }
+  if (this->Importer->GetNumberOfAnimations() > 0)
+  {
+    return fail("当前模型包含动画，无法判断实体干涉");
+  }
+
+  const auto& selected = this->Importer->GetSelectedNodes();
+  if (selected.size() < 2)
+  {
+    return fail("请先准确选择两个零件，再检查实体干涉");
+  }
+  if (selected.size() > 2)
+  {
+    return fail("实体干涉检查仅支持恰好两个零件，请只选中两件");
+  }
+
+  std::vector<vtkActor*> expectedActors;
+  for (const auto& [importerIndex, nodeId] : selected)
+  {
+    if (importerIndex < 0 || importerIndex >= this->Importer->GetImporterInfoCount())
+    {
+      return fail("当前选择不在模型层级中，请重新选择");
+    }
+    const vtkF3DMetaImporter::ImporterInfo& info = this->Importer->GetImporterInfo(importerIndex);
+    vtkDataAssembly* assembly = info.DataAssembly;
+    if (!assembly || !AssemblyContainsNode(assembly, nodeId))
+    {
+      return fail("当前选择不在模型层级中，请重新选择");
+    }
+    vtkActorCollection* collection = info.Importer ? info.Importer->GetImportedActors() : nullptr;
+    if (!collection)
+    {
+      return fail("选中的节点不包含显示网格，无法判断实体干涉");
+    }
+
+    std::vector<vtkActor*> nodeActors;
+    std::vector<int> stack;
+    stack.push_back(nodeId);
+    while (!stack.empty())
+    {
+      const int node = stack.back();
+      stack.pop_back();
+      if (assembly->HasAttribute(node, "flat_actor_id"))
+      {
+        const int flatActorId = assembly->GetAttributeOrDefault(node, "flat_actor_id", -1);
+        if (flatActorId < 0 || flatActorId >= collection->GetNumberOfItems())
+        {
+          return fail("选中节点引用了无效的显示网格索引，无法判断实体干涉");
+        }
+        vtkActor* actor = vtkActor::SafeDownCast(collection->GetItemAsObject(flatActorId));
+        if (!actor)
+        {
+          return fail("选中节点引用了无效的显示网格对象，无法判断实体干涉");
+        }
+        if (std::find(nodeActors.begin(), nodeActors.end(), actor) == nodeActors.end())
+        {
+          nodeActors.push_back(actor);
+        }
+      }
+      const int childCount = assembly->GetNumberOfChildren(node);
+      for (int i = 0; i < childCount; ++i)
+      {
+        stack.push_back(assembly->GetChild(node, i));
+      }
+    }
+    if (nodeActors.empty())
+    {
+      return fail("选中的节点不包含显示网格，无法判断实体干涉");
+    }
+    if (nodeActors.size() > 1)
+    {
+      return fail("选中的单个零件包含多个显示对象，无法判断两件单一实体干涉");
+    }
+    if (std::find(expectedActors.begin(), expectedActors.end(), nodeActors[0]) !=
+      expectedActors.end())
+    {
+      return fail("两个选中节点指向同一显示对象，无法判断两件实体干涉");
+    }
+    expectedActors.push_back(nodeActors[0]);
+  }
+  if (expectedActors.size() != 2)
+  {
+    return fail("请先准确选择两个零件，再检查实体干涉");
+  }
+  if (this->SelectedEntries.size() != expectedActors.size())
+  {
+    return fail("当前选择高亮与选中节点不一致，请重新选择");
+  }
+  for (const auto& entry : this->SelectedEntries)
+  {
+    if (!entry.Actor ||
+      std::find(expectedActors.begin(), expectedActors.end(), entry.Actor.GetPointer()) ==
+        expectedActors.end())
+    {
+      return fail("当前选择高亮与选中节点不一致，请重新选择");
+    }
+  }
+
+  this->EnsureMeasurementUnit();
+  const F3DMeasurementTools::Unit inputUnit = this->GetMeasurement().InputUnit;
+  if (inputUnit == F3DMeasurementTools::Unit::Unknown)
+  {
+    return fail("输入单位未知，无法判断实体干涉：请按 D 打开测量面板选择模型单位"
+                "（或用 measure_units mm）");
+  }
+  const double scale = F3DMeasurementTools::MillimetersPerUnit(inputUnit);
+  if (!(std::isfinite(scale) && scale > 0.0))
+  {
+    return fail("输入单位无效，无法判断实体干涉：请重新选择模型单位（或用 measure_units mm）");
+  }
+
+  struct SolidActor
+  {
+    std::array<double, 16> Matrix{};
+    vtkTypeUInt64Array* Marker = nullptr;
+    vtkCommand* Command = nullptr;
+  };
+  SolidActor solids[2];
+  for (int index = 0; index < 2; ++index)
+  {
+    vtkActor* actor = expectedActors[static_cast<std::size_t>(index)];
+    vtkPolyDataMapper* mapper = vtkPolyDataMapper::SafeDownCast(actor->GetMapper());
+    vtkPolyData* data = mapper ? mapper->GetInput() : nullptr;
+    if (!data)
+    {
+      return fail("选中对象包含不支持的显示网格，无法判断实体干涉");
+    }
+    vtkMatrix4x4* matrix = actor->GetMatrix();
+    if (!MatrixIsFinite(matrix))
+    {
+      return fail("选中对象的变换矩阵无效，无法判断实体干涉");
+    }
+    for (int row = 0; row < 4; ++row)
+    {
+      for (int column = 0; column < 4; ++column)
+      {
+        solids[index].Matrix[4 * row + column] = matrix->Element[row][column];
+      }
+    }
+    if (!FindOCCTShapeCommand(data, solids[index].Marker, solids[index].Command))
+    {
+      return fail("选中对象缺少可用的 OCCT 实体数据（显示网格或 SW glTF 无法判断实体干涉），"
+                  "可改用表面最小距离作参考；不能用零间距或包围盒代替实体干涉");
+    }
+  }
+
+  F3DOCCTDistanceProtocol::Request request;
+  request.ActorMatrixA = solids[0].Matrix;
+  request.ActorMatrixB = solids[1].Matrix;
+  request.SecondMarker = solids[1].Marker;
+  solids[0].Command->Execute(
+    solids[0].Marker, F3DOCCTDistanceProtocol::InterferenceCommandEventId, &request);
+  if (request.Result != F3DOCCTDistanceProtocol::Status::Ok)
+  {
+    return fail(std::string("无法判断实体干涉：") + OCCTInterferenceReason(request.Result));
+  }
+
+  const double scaleVolume = scale * scale * scale;
+  const double volume = request.CommonVolume * scaleVolume;
+  const double tolerance = request.VolumeTolerance * scaleVolume;
+  const double volumeA = request.VolumeA * scaleVolume;
+  const double volumeB = request.VolumeB * scaleVolume;
+  if (!std::isfinite(volume) || !std::isfinite(tolerance) || !std::isfinite(volumeA) ||
+    !std::isfinite(volumeB) || volume < 0.0 || tolerance < 0.0 || volumeA < 0.0 || volumeB < 0.0)
+  {
+    return fail("无法判断实体干涉：OCCT 返回无效体积");
+  }
+
+  const double reported = volume <= tolerance ? 0.0 : volume;
+  result.Valid = true;
+  result.VolumeMm3 = reported;
+  if (reported <= 0.0)
+  {
+    result.Relation = "no-positive-volume";
+    result.Message = "未检出正体积干涉，仍可能存在接触。";
+    return true;
+  }
+  const double smaller = std::min(volumeA, volumeB);
+  if (std::abs(reported - smaller) <= tolerance)
+  {
+    result.Relation = "containment";
+    result.Message = "交集体积与较小实体相同，可能完全包含或重合。";
+  }
+  else
+  {
+    result.Relation = "overlap";
+    result.Message = "存在正体积干涉：两实体相交。";
+  }
+  return true;
+}
+
+//----------------------------------------------------------------------------
 vtkF3DRenderer::MassPropertiesSelectionState vtkF3DRenderer::GetMassPropertiesSelectionState() const
 {
   MassPropertiesSelectionState state;
@@ -370,8 +629,7 @@ vtkF3DRenderer::MassPropertiesState vtkF3DRenderer::GetMassPropertiesStateSignat
   state.ExplodeBySubAssembly = this->Explode.BySubAssembly;
   state.SelectedActorCount = static_cast<unsigned long long>(this->SelectedEntries.size());
   const bool singleNodeSelection = this->Importer && this->Importer->GetSelectedNodes().size() == 1;
-  if (singleNodeSelection && !this->SelectedEntries.empty() &&
-    this->SelectedEntries.size() <= MaxMassActors)
+  if (!this->SelectedEntries.empty() && this->SelectedEntries.size() <= MaxMassActors)
   {
     unsigned long long maxMatrixMTime = 0;
     for (const auto& entry : this->SelectedEntries)
@@ -389,7 +647,7 @@ vtkF3DRenderer::MassPropertiesState vtkF3DRenderer::GetMassPropertiesStateSignat
       }
     }
     state.MatrixMTime = maxMatrixMTime;
-    if (this->SelectedEntries.size() == 1 && this->SelectedEntries[0].Actor)
+    if (singleNodeSelection && this->SelectedEntries.size() == 1 && this->SelectedEntries[0].Actor)
     {
       vtkActor* actor = this->SelectedEntries[0].Actor.GetPointer();
       state.Actor = actor;

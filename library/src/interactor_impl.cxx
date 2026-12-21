@@ -21,7 +21,10 @@
 #include "vtkF3DUIObserver.h"
 #include "vtkF3DUserEvents.h"
 
+#include <nlohmann/json.hpp>
+
 #include <vtkCallbackCommand.h>
+#include <vtkCamera.h>
 #include <vtkCellPicker.h>
 #include <vtkGenericRenderWindowInteractor.h>
 #include <vtkMath.h>
@@ -1313,6 +1316,207 @@ interactor& interactor_impl::initCommands()
     },
     command_documentation_t{
       "measure_report", "print current result, coordinates, units and measurement method" });
+
+  this->addCommand(
+    "benchmark_cad",
+    [this, measurementRenderer](const std::vector<std::string>& args)
+    {
+      auto fail = [](const std::string& message) -> void
+      { throw interactor::invalid_args_exception("benchmark_cad: " + message); };
+      if (args.size() > 4)
+      {
+        fail("expected [frames [grid [warmup [angle_deg]]]]");
+      }
+      auto parseNumber = [&](std::size_t index, double fallback, double minValue, double maxValue,
+                           const char* name) -> double
+      {
+        if (index >= args.size())
+        {
+          return fallback;
+        }
+        double value = 0.0;
+        try
+        {
+          std::size_t consumed = 0;
+          value = std::stod(args[index], &consumed);
+          if (consumed != args[index].size())
+          {
+            fail(std::string("invalid ") + name);
+          }
+        }
+        catch (const std::invalid_argument&)
+        {
+          fail(std::string("invalid ") + name);
+        }
+        catch (const std::out_of_range&)
+        {
+          fail(std::string("out of range ") + name);
+        }
+        if (!std::isfinite(value) || value < minValue || value > maxValue)
+        {
+          fail(std::string(name) + " out of range");
+        }
+        return value;
+      };
+      auto parseInt = [&](std::size_t index, double fallback, double minValue, double maxValue,
+                       const char* name) -> int
+      {
+        const double value = parseNumber(index, fallback, minValue, maxValue, name);
+        if (value != std::floor(value))
+        {
+          fail(std::string(name) + " must be an integer");
+        }
+        return static_cast<int>(value);
+      };
+      const int frames = parseInt(0, 60.0, 1.0, 240.0, "frames");
+      const int grid = parseInt(1, 8.0, 1.0, 32.0, "grid");
+      const int warmup = parseInt(2, 2.0, 0.0, 30.0, "warmup");
+      const double angle = parseNumber(3, 3.0, -90.0, 90.0, "angle_deg");
+
+      vtkF3DRenderer* ren = measurementRenderer();
+      if (!ren)
+      {
+        fail("no renderer available");
+      }
+      vtkRenderWindow* renWin = this->Internals->Window.GetRenderWindow();
+      if (!renWin)
+      {
+        fail("no render window available");
+      }
+      auto* importer = ren->GetMetaImporter();
+      if (!importer)
+      {
+        fail("no model data loaded");
+      }
+      const auto sceneInfo = importer->GetSceneInfo();
+      if (sceneInfo.NumberOfActors <= 0 || sceneInfo.NumberOfCells <= 0)
+      {
+        fail("no model data loaded");
+      }
+      const int* size = renWin->GetSize();
+      if (!size || size[0] <= 0 || size[1] <= 0)
+      {
+        fail("render window has no valid size");
+      }
+      const int width = size[0];
+      const int height = size[1];
+
+      vtkCamera* cam = ren->GetActiveCamera();
+      if (!cam)
+      {
+        fail("no active camera available");
+      }
+      // Full camera snapshot restored on scope exit, including on exceptions.
+      vtkNew<vtkCamera> savedCamera;
+      savedCamera->DeepCopy(cam);
+      struct CameraGuard
+      {
+        vtkCamera* Cam;
+        vtkCamera* Saved;
+        ~CameraGuard() { this->Cam->DeepCopy(this->Saved); }
+      } cameraGuard{ cam, savedCamera.Get() };
+
+      auto elapsedMs = []()
+      {
+        return std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count();
+      };
+
+      // First frame (unrecorded), then unrecorded warmup rotations, then measured frames.
+      this->Internals->Window.render();
+      log::info("BENCHMARK_CAD_FIRST_FRAME");
+      for (int i = 0; i < warmup; ++i)
+      {
+        cam->Azimuth(angle);
+        this->Internals->Window.render();
+      }
+      std::vector<double> frameMs;
+      frameMs.reserve(static_cast<std::size_t>(frames));
+      for (int i = 0; i < frames; ++i)
+      {
+        cam->Azimuth(angle);
+        const double start = elapsedMs();
+        this->Internals->Window.render();
+        frameMs.push_back(elapsedMs() - start);
+      }
+
+      cam->DeepCopy(savedCamera);
+      this->Internals->Window.render();
+
+      auto runGrid = [&]()
+      {
+        nlohmann::ordered_json picks = nlohmann::ordered_json::array();
+        for (int iy = 0; iy < grid; ++iy)
+        {
+          for (int ix = 0; ix < grid; ++ix)
+          {
+            const int x = std::min(width - 1,
+              static_cast<int>((static_cast<double>(ix) + 0.5) * width / grid));
+            const int y = std::min(height - 1,
+              static_cast<int>((static_cast<double>(iy) + 0.5) * height / grid));
+            double position[3] = { 0.0, 0.0, 0.0 };
+            const double start = elapsedMs();
+            const bool hit = ren->PickModelActor(x, y, position) != nullptr;
+            const double pickMs = elapsedMs() - start;
+            nlohmann::ordered_json pick = { { "x", x }, { "y", y }, { "hit", hit },
+              { "time_ms", pickMs } };
+            if (hit)
+            {
+              pick["position"] = { position[0], position[1], position[2] };
+            }
+            picks.push_back(std::move(pick));
+          }
+        }
+        return picks;
+      };
+      // Cold pass includes the first pick (locator/cache build); warm pass reuses it.
+      const nlohmann::ordered_json coldPicks = runGrid();
+      const nlohmann::ordered_json warmPicks = runGrid();
+      auto countHits = [](const nlohmann::ordered_json& picks)
+      {
+        return static_cast<int>(std::count_if(
+          picks.begin(), picks.end(), [](const nlohmann::ordered_json& p) { return p["hit"].get<bool>(); }));
+      };
+
+      std::string capabilities;
+      if (const char* caps = renWin->ReportCapabilities())
+      {
+        capabilities = caps;
+        if (capabilities.size() > 4000)
+        {
+          capabilities.resize(4000);
+        }
+      }
+
+      const int coldHits = countHits(coldPicks);
+      const int warmHits = countHits(warmPicks);
+      const nlohmann::ordered_json result = {
+        { "schema", "benchmark_cad_v1" },
+        { "width", width },
+        { "height", height },
+        { "frames_count", frames },
+        { "warmup", warmup },
+        { "angle_deg", angle },
+        { "frames_ms", frameMs },
+        { "picking",
+          {
+            { "grid", grid },
+            { "cold_hits", coldHits },
+            { "cold_misses", static_cast<int>(coldPicks.size()) - coldHits },
+            { "warm_hits", warmHits },
+            { "warm_misses", static_cast<int>(warmPicks.size()) - warmHits },
+            { "first_pick", coldPicks.front() },
+            { "cold", coldPicks },
+            { "warm", warmPicks },
+          } },
+        { "renderer", { { "class", renWin->GetClassName() }, { "capabilities", capabilities } } },
+      };
+      log::info("BENCHMARK_CAD ", result.dump());
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "benchmark_cad [frames [grid [warmup [angle_deg]]]]",
+      "rotate and render frames, measure CPU wall-clock times and grid picking (explicit only)" });
 
   this->addCommand(
     "cycle",

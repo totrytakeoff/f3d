@@ -4,11 +4,11 @@
 
 ## 当前 Windows 测试包与源码差异
 
-[下载 Windows 4.0.1-7-win5](https://github.com/totrytakeoff/f3d/actions/runs/50790123855/artifacts/17433034376) · [构建记录](https://github.com/totrytakeoff/f3d/actions/runs/50790123855) · 独立打包分支提交 `b268799`。内层 ZIP 的 SHA-256 为 `b48476e6c85fcf2d8c5fdd7d9af313b6d2cc2efa5e68baa47cbdb82f7564d5f5`，本地留档在 `dist/windows-50790123855/`。
+[下载 Windows 4.0.1-7-win6](https://github.com/totrytakeoff/f3d/actions/runs/50832580607/artifacts/17452182531) · [构建记录](https://github.com/totrytakeoff/f3d/actions/runs/50832580607) · 独立打包分支提交 `3eb3ff9`。内层 ZIP 的 SHA-256 为 `d57bb0db9c461ec36316e68f91db64f89ab9e6359a717d199c0b6e38df4f8a3e`，本地留档在 `dist/windows-50832580607/`。
 
 - [初次编译](https://github.com/totrytakeoff/f3d/actions/runs/50789050511)遇到 MSVC LNK2019。清单保存回调改为原样重抛异常，避免应用直接链接库内未导出的异常构造函数。修复后 Windows 2022 编译、便携包组装和工作流检查通过，已下载并核对两层 ZIP 完整性。
-- win5 包含 win4 的功能，加上可选解析圆心吸附、[物料清单](BOM.md)和[单件质量估算](MASS_PROPERTIES.md)。直接 STEP 的曲面间距在后续提交 `1fdf28a` 中实现，win5 仍按显示网格测最小表面间距。
-- 本机使用下载包在 Wine 和 Xvfb 下完成中文路径启动、Esc 取消与 F5 重试、应用内打开及重载、毫米测量、解析圆心吸附与闭合零件估算。六实例装配层级与汇总 CSV 与 Linux 逐字节相同，重复导出同名文件时退出码为 1，已有文件未修改。文件选择使用对话框测试接口，原生 Windows 桌面、文件关联和显卡兼容性待实机验证。详见[测试包验收](agent_context/tasks/task018/packaging.md)。
+- win6 在 win5 的可选解析圆心吸附、[物料清单](BOM.md)和[单件质量估算](MASS_PROPERTIES.md)基础上，增加了直接打开 STEP 时的曲面间距与实体干涉检查。Wine 下斜向间距为 5.000 mm，嵌套和部分重叠样件的交集体积分别为 1000 和 500 mm³，接触和分离样件均为 0 mm³。
+- 本机使用下载包在 Wine 和 Xvfb 下完成中文路径启动、Esc 取消与 F5 重试、应用内打开及重载、毫米测量、解析圆心吸附与闭合零件估算。六实例装配层级与汇总 CSV 与 Linux 逐字节相同，重复导出同名文件时退出码为 1，已有文件未修改。文件选择使用对话框测试接口，原生 Windows 桌面、文件关联和显卡兼容性待实机验证。此前版本详见[win5 测试包验收](agent_context/tasks/task018/packaging.md)。
 
 ### 旧版 win4
 

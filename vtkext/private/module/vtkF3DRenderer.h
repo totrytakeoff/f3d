@@ -260,6 +260,11 @@ public:
   // nullptr on failure with a readable error.
   const F3DBillOfMaterials::Document* GetBillOfMaterials(std::string& error) const;
   bool ExportBillOfMaterialsCsv(bool flat, const fs::path& csvPath, std::string& error) const;
+  unsigned long long GetBillOfMaterialsRevision() const;
+  bool GetBOMPanelVisible() const;
+  void SetBOMPanelVisible(bool visible);
+  void SetBOMExportStatus(bool failed, const std::string& status);
+  const std::string& GetBOMExportStatus(bool& failed) const;
 
   /**
    * Measurement mode: two clicks on the model surface display the distance between them.
@@ -1072,7 +1077,11 @@ private:
   mutable bool BOMValid = false;
   mutable F3DBillOfMaterials::Document BOMDocument;
   mutable std::string BOMError;
-  void ResetBillOfMaterials() const;
+  mutable unsigned long long BOMRevision = 0;
+  bool BOMPanelVisible = false;
+  std::string BOMExportStatus;
+  bool BOMExportFailed = false;
+  void ResetBillOfMaterials();
   void EnsureBillOfMaterialsLoaded() const;
 
   struct MeasurementInternals;

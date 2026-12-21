@@ -359,6 +359,13 @@ protected:
   }
 
   /**
+   * Render the bill of materials panel
+   */
+  virtual void RenderBillOfMaterials(vtkOpenGLRenderWindow*)
+  {
+  }
+
+  /**
    * Render the filename UI widget
    */
   virtual void RenderFileName()

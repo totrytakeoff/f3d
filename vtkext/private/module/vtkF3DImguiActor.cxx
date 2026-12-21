@@ -1529,10 +1529,13 @@ void vtkF3DImguiActor::RenderToolbar(vtkOpenGLRenderWindow* renWin)
   }
   const auto* viewport = ImGui::GetMainViewport();
   ::RenderSwConversionOverlay(this->FileName, this->FontScale);
-  if (viewport->WorkSize.x < 520.0f)
+  const float viewportWidth = viewport->WorkSize.x;
+  if (viewportWidth < 260.0f)
   {
     return;
   }
+  const bool singleRowToolbar = viewportWidth >= 700.0f;
+  const bool compactToolbar = viewportWidth < 400.0f;
 
   auto triggerCmd = [](const char* cmd)
   {
@@ -1597,10 +1600,18 @@ void vtkF3DImguiActor::RenderToolbar(vtkOpenGLRenderWindow* renWin)
       triggerCmd("measure");
     }
     ImGui::SameLine();
-    if (toggleBtn("属性", ren->GetPropertiesPanelVisible()))
+    if (!compactToolbar)
     {
-      ren->SetPropertiesPanelVisible(!ren->GetPropertiesPanelVisible());
-      renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+      if (toggleBtn("属性", ren->GetPropertiesPanelVisible()))
+      {
+        ren->SetPropertiesPanelVisible(!ren->GetPropertiesPanelVisible());
+        renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
+      }
+      ImGui::SameLine();
+    }
+    if (toggleBtn("清单", ren->GetBOMPanelVisible()))
+    {
+      triggerCmd("bom_panel toggle");
     }
     ImGui::SameLine();
     auto& explode = ren->GetExplodeState();
@@ -1610,9 +1621,12 @@ void vtkF3DImguiActor::RenderToolbar(vtkOpenGLRenderWindow* renWin)
       renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::ClipChangedEvent, nullptr);
     }
 
-    ImGui::SameLine();
-    ImGui::TextDisabled("|");
-    ImGui::SameLine();
+    if (singleRowToolbar)
+    {
+      ImGui::SameLine();
+      ImGui::TextDisabled("|");
+      ImGui::SameLine();
+    }
     if (toggleBtn("分件着色", ren->GetAutoColorByPart()))
     {
       ren->SetAutoColorByPart(!ren->GetAutoColorByPart());
@@ -1623,13 +1637,17 @@ void vtkF3DImguiActor::RenderToolbar(vtkOpenGLRenderWindow* renWin)
     {
       triggerCmd("toggle render.show_edges");
     }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("全部显示"))
+    if (!compactToolbar)
     {
-      if (vtkF3DMetaImporter* importer = ren->GetMetaImporter())
+      ImGui::SameLine();
+      if (ImGui::SmallButton("全部显示"))
       {
-        importer->ShowAllNodes();
-        renWin->GetInteractor()->InvokeEvent(vtkF3DUserEvents::SceneHierarchyChangedEvent, nullptr);
+        if (vtkF3DMetaImporter* importer = ren->GetMetaImporter())
+        {
+          importer->ShowAllNodes();
+          renWin->GetInteractor()->InvokeEvent(
+            vtkF3DUserEvents::SceneHierarchyChangedEvent, nullptr);
+        }
       }
     }
 
@@ -1641,16 +1659,19 @@ void vtkF3DImguiActor::RenderToolbar(vtkOpenGLRenderWindow* renWin)
       triggerCmd("set_camera front");
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton("右"))
+    if (!compactToolbar)
     {
-      triggerCmd("set_camera right");
+      if (ImGui::SmallButton("右"))
+      {
+        triggerCmd("set_camera right");
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton("俯"))
+      {
+        triggerCmd("set_camera top");
+      }
+      ImGui::SameLine();
     }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("俯"))
-    {
-      triggerCmd("set_camera top");
-    }
-    ImGui::SameLine();
     if (ImGui::SmallButton("等轴"))
     {
       triggerCmd("set_camera isometric");
@@ -1660,10 +1681,13 @@ void vtkF3DImguiActor::RenderToolbar(vtkOpenGLRenderWindow* renWin)
     {
       triggerCmd("reset_camera");
     }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("正交"))
+    if (!compactToolbar)
     {
-      triggerCmd("toggle scene.camera.orthographic");
+      ImGui::SameLine();
+      if (ImGui::SmallButton("正交"))
+      {
+        triggerCmd("toggle scene.camera.orthographic");
+      }
     }
   }
   ImGui::End();

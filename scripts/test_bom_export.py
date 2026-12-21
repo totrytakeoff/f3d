@@ -5,6 +5,7 @@ import argparse
 import csv
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -113,7 +114,8 @@ def make_bom():
     }
 
 
-def run_viewer(viewer, model, temp_root, commands=None, expect_success=True, name="view"):
+def run_viewer(
+        viewer, model, temp_root, commands=None, expect_success=True, name="view", env=None):
     args = [
         str(viewer), str(model), "--grid=false", "--filename=false",
         "--loading-progress=false", "--resolution=320,240",
@@ -123,8 +125,12 @@ def run_viewer(viewer, model, temp_root, commands=None, expect_success=True, nam
         script = temp_root / (name + ".txt")
         script.write_text("\n".join(commands) + "\n", encoding="utf-8")
         args.append("--command-script=" + str(script))
+    full_env = None
+    if env is not None:
+        full_env = os.environ.copy()
+        full_env.update(env)
     proc = subprocess.run(
-        args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, env=full_env)
     text = proc.stdout.decode("utf-8", errors="replace")
     if expect_success and proc.returncode != 0:
         raise AssertionError(f"viewer failed ({proc.returncode}): {text}")
@@ -149,9 +155,9 @@ def read_export(path, header):
     return raw, rows
 
 
-def expect_failure(viewer, model, temp_root, command, name):
+def expect_failure(viewer, model, temp_root, command, name, env=None):
     text = run_viewer(
-        viewer, model, temp_root, [command], expect_success=False, name=name)
+        viewer, model, temp_root, [command], expect_success=False, name=name, env=env)
     lower = text.lower()
     if not any(token in lower for token in ("物料清单", "bom_export", "csv", "导出")):
         raise AssertionError(f"{name}: missing readable error: {text}")
@@ -257,6 +263,40 @@ def main():
         ]:
             raise AssertionError(f"isolated flat row mismatch: {flat_rows[3]!r}")
 
+        # Application commands: panel visibility and the save-dialog substitute
+        # (including spaces, a backslash and a double quote in the path).
+        run_viewer(
+            viewer, model, temp_root,
+            ["bom_panel on", "bom_panel toggle", "bom_panel off"],
+            name="bom-panel")
+        if not (temp_root / "bom-panel.png").exists():
+            raise AssertionError("bom_panel command did not produce a render")
+        print("PASS bom-panel-command", flush=True)
+
+        dialog_name = "对话 导出 清单" if os.name == "nt" else '对话 "导出" \\ 清单'
+        dialog_base = model_dir / dialog_name
+        dialog_csv = Path(str(dialog_base) + ".csv")
+        run_viewer(
+            viewer, model, temp_root, ["bom_export_dialog tree"],
+            name="bom-dialog",
+            env={"CTEST_SAVE_BOM_DIALOG_FILE": str(dialog_base)})
+        if not dialog_csv.is_file():
+            raise AssertionError("bom_export_dialog did not add .csv or create the file")
+        if dialog_csv.read_bytes() != tree_csv.read_bytes():
+            raise AssertionError("bom_export_dialog CSV differs from direct tree export")
+        print("PASS bom-dialog-substitute", flush=True)
+
+        if os.name != "nt":
+            before_cancel = sorted(p.name for p in model_dir.iterdir())
+            run_viewer(
+                viewer, model, temp_root, ["bom_export_dialog flat"],
+                name="bom-dialog-cancel",
+                env={"CTEST_SAVE_BOM_DIALOG_FILE": ""})
+            after_cancel = sorted(p.name for p in model_dir.iterdir())
+            if before_cancel != after_cancel:
+                raise AssertionError("cancelled bom export dialog changed model directory")
+            print("PASS bom-dialog-cancel", flush=True)
+
         if model.read_bytes() != original_model:
             raise AssertionError("model gltf was modified by export")
         if (model_dir / "fixture.bin").read_bytes() != original_bin:
@@ -273,6 +313,12 @@ def main():
             "bom_export tree " + quote_path(existing), "existing-csv")
         if existing.read_bytes() != b"keep,me\r\n":
             raise AssertionError("existing CSV was overwritten")
+        expect_failure(
+            viewer, model, temp_root,
+            "bom_export_dialog tree", "dialog-existing-csv",
+            env={"CTEST_SAVE_BOM_DIALOG_FILE": str(existing)})
+        if existing.read_bytes() != b"keep,me\r\n":
+            raise AssertionError("existing CSV was overwritten by dialog export")
 
         wrong_ext = temp_root / "out.txt"
         expect_failure(
@@ -312,6 +358,15 @@ def main():
 
         # Missing and corrupted BOM files must not break viewing.
         bom_path.unlink()
+        run_viewer(
+            viewer, model, temp_root, ["bom_panel on"], name="panel-missing-bom")
+        missing_dialog_base = temp_root / "无清单 导出"
+        expect_failure(
+            viewer, model, temp_root,
+            "bom_export_dialog tree", "dialog-missing-bom",
+            env={"CTEST_SAVE_BOM_DIALOG_FILE": str(missing_dialog_base)})
+        if Path(str(missing_dialog_base) + ".csv").exists():
+            raise AssertionError("missing BOM created a CSV file via dialog")
         expect_failure(
             viewer, model, temp_root,
             "bom_export tree " + quote_path(temp_root / "missing.csv"),

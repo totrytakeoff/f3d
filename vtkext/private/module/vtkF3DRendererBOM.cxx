@@ -5,12 +5,15 @@
 #include <vtkGLTFImporter.h>
 
 //----------------------------------------------------------------------------
-void vtkF3DRenderer::ResetBillOfMaterials() const
+void vtkF3DRenderer::ResetBillOfMaterials()
 {
   this->BOMLoaded = false;
   this->BOMValid = false;
   this->BOMDocument = {};
   this->BOMError.clear();
+  this->BOMExportStatus.clear();
+  this->BOMExportFailed = false;
+  ++this->BOMRevision;
 }
 
 //----------------------------------------------------------------------------
@@ -70,4 +73,36 @@ bool vtkF3DRenderer::ExportBillOfMaterialsCsv(
     return false;
   }
   return F3DBillOfMaterials::WriteCsv(this->BOMDocument, flat, csvPath, error);
+}
+
+//----------------------------------------------------------------------------
+unsigned long long vtkF3DRenderer::GetBillOfMaterialsRevision() const
+{
+  return this->BOMRevision;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::GetBOMPanelVisible() const
+{
+  return this->BOMPanelVisible;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetBOMPanelVisible(bool visible)
+{
+  this->BOMPanelVisible = visible;
+}
+
+//----------------------------------------------------------------------------
+void vtkF3DRenderer::SetBOMExportStatus(bool failed, const std::string& status)
+{
+  this->BOMExportFailed = failed;
+  this->BOMExportStatus = status;
+}
+
+//----------------------------------------------------------------------------
+const std::string& vtkF3DRenderer::GetBOMExportStatus(bool& failed) const
+{
+  failed = this->BOMExportFailed;
+  return this->BOMExportStatus;
 }

@@ -97,6 +97,38 @@
 
 namespace fs = std::filesystem;
 
+namespace
+{
+fs::path BomDialogPathFromUtf8(const std::string& value)
+{
+  const auto* begin = reinterpret_cast<const char8_t*>(value.data());
+  return fs::path(begin, begin + value.size());
+}
+
+std::string BomDialogPathToUtf8(const fs::path& path)
+{
+  const std::u8string value = path.u8string();
+  return std::string(reinterpret_cast<const char*>(value.data()), value.size());
+}
+
+std::string BomDialogQuoteArgument(const std::string& value)
+{
+  std::string quoted;
+  quoted.reserve(value.size() + 2);
+  quoted.push_back('"');
+  for (const char c : value)
+  {
+    if (c == '\\' || c == '"')
+    {
+      quoted.push_back('\\');
+    }
+    quoted.push_back(c);
+  }
+  quoted.push_back('"');
+  return quoted;
+}
+}
+
 // This pointer is used to retrieve the interactor in case an OS signal is handled
 f3d::interactor* GlobalInteractor = nullptr;
 
@@ -4022,6 +4054,70 @@ void F3DStarter::AddCommands()
     f3d::interactor::command_documentation_t{ "load_statefile_dialog",
       "restore the state from a file picked with a file dialog (requires the tinyfiledialogs "
       "module)" });
+
+  interactor.addCommand(
+    "bom_export_dialog",
+    [this](const std::vector<std::string>& args)
+    {
+      constexpr const char* usage = "bom_export_dialog tree|flat";
+      if (args.size() != 1 || (args[0] != "tree" && args[0] != "flat"))
+      {
+        throw std::invalid_argument(usage);
+      }
+      f3d::interactor& activeInteractor = this->Internals->Engine->getInteractor();
+      std::optional<std::string> selected = f3d::utils::getEnv("CTEST_SAVE_BOM_DIALOG_FILE");
+      if (!selected.has_value())
+      {
+#if F3D_MODULE_TINYFILEDIALOGS
+        const char* pattern = "*.csv";
+        const char* defaultName = args[0] == "flat" ? "bom_flat.csv" : "bom_tree.csv";
+        const char* ptr =
+          tinyfd_saveFileDialog("导出物料清单", defaultName, 1, &pattern, "CSV 文件");
+        if (ptr)
+        {
+          selected = ptr;
+        }
+#else
+        const std::string hint =
+          "当前构建没有原生保存对话框，请使用命令 bom_export tree|flat <文件.csv>";
+        f3d::log::error(hint);
+        activeInteractor.triggerNotification("导出物料清单", hint, 6.0);
+        return;
+#endif
+      }
+      if (!selected.has_value() || selected->empty())
+      {
+        return;
+      }
+      fs::path path = BomDialogPathFromUtf8(*selected);
+      if (path.extension().empty())
+      {
+        path += ".csv";
+      }
+      const std::string command =
+        "bom_export " + args[0] + " " + BomDialogQuoteArgument(BomDialogPathToUtf8(path));
+      try
+      {
+        if (!activeInteractor.triggerCommand(command))
+        {
+          throw std::runtime_error("bom_export_dialog: 导出失败");
+        }
+      }
+      catch (const f3d::interactor::command_runtime_exception& ex)
+      {
+        f3d::log::error("物料清单导出失败：", ex.what());
+        activeInteractor.triggerNotification("物料清单导出失败", ex.what(), 6.0);
+        throw;
+      }
+      catch (const std::exception& ex)
+      {
+        f3d::log::error("物料清单导出失败：", ex.what());
+        activeInteractor.triggerNotification("物料清单导出失败", ex.what(), 6.0);
+        throw f3d::interactor::command_runtime_exception(ex.what());
+      }
+    },
+    f3d::interactor::command_documentation_t{ "bom_export_dialog tree|flat",
+      "export the current bill of materials view as CSV using a save dialog" });
 
 #if F3D_MODULE_CLIP
   interactor.removeCommand("save_statefile_to_clipboard");

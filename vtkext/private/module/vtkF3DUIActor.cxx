@@ -341,6 +341,7 @@ int vtkF3DUIActor::RenderOverlay(vtkViewport* vp)
   this->RenderMeasurement(renWin);
   this->RenderClip(renWin);
   this->RenderPartProperties(renWin);
+  this->RenderBillOfMaterials(renWin);
   this->RenderExplode(renWin);
   this->RenderContextMenu(renWin);
 

@@ -1097,6 +1097,31 @@ interactor& interactor_impl::initCommands()
     command_documentation_t{ "measure_snap_center on|off",
       "snap picks near analytic circle edges to their circle centers" });
   this->addCommand(
+    "bom_panel",
+    [this, measurementRenderer](const std::vector<std::string>& args)
+    {
+      constexpr const char* usage = "bom_panel: on|off|toggle";
+      if (args.size() > 1)
+      {
+        throw std::invalid_argument(usage);
+      }
+      const std::string mode = args.empty() ? "toggle" : args[0];
+      if (mode != "on" && mode != "off" && mode != "toggle")
+      {
+        throw std::invalid_argument(usage);
+      }
+      auto* ren = measurementRenderer();
+      if (!ren)
+      {
+        throw std::runtime_error("bom_panel: 没有可用的视图");
+      }
+      const bool visible = mode == "on" ? true : mode == "off" ? false : !ren->GetBOMPanelVisible();
+      ren->SetBOMPanelVisible(visible);
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{
+      "bom_panel on|off|toggle", "show, hide or toggle the bill of materials panel" });
+  this->addCommand(
     "bom_export",
     [this, measurementRenderer](const std::vector<std::string>& args)
     {
@@ -1126,8 +1151,12 @@ interactor& interactor_impl::initCommands()
       std::string error;
       if (!ren->ExportBillOfMaterialsCsv(flat, F3DBillOfMaterials::PathFromUtf8(args[1]), error))
       {
-        throw std::runtime_error(error.empty() ? "bom_export: 导出失败" : "bom_export: " + error);
+        const std::string message = error.empty() ? "导出失败" : error;
+        ren->SetBOMExportStatus(true, "导出失败：" + message);
+        throw std::runtime_error("bom_export: " + message);
       }
+      ren->SetBOMExportStatus(false, "已导出完整 CSV：" + args[1]);
+      this->Internals->RenderRequested = true;
     },
     command_documentation_t{
       "bom_export tree|flat <file.csv>", "export bill of materials as CSV" });

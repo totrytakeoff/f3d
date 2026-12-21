@@ -11,6 +11,8 @@
 #include "vtkF3DUIActor.h"
 
 #include <memory>
+#include <string>
+#include <vector>
 
 class vtkOpenGLRenderWindow;
 class vtkWindow;
@@ -70,6 +72,7 @@ private:
   void RenderToolbar(vtkOpenGLRenderWindow* renWin) override;
   void RenderContextMenu(vtkOpenGLRenderWindow* renWin) override;
   void RenderPartProperties(vtkOpenGLRenderWindow* renWin) override;
+  void RenderBillOfMaterials(vtkOpenGLRenderWindow* renWin) override;
   void RenderExplode(vtkOpenGLRenderWindow* renWin) override;
 
   /**
@@ -141,6 +144,29 @@ private:
    * Compute the width of a badge
    */
   float CalcBadgeWidth(const std::string& text);
+
+  // Bill of materials panel state. Table rows are referenced by source index
+  // and filtered only when the document, view or search text changes.
+  struct BOMStatistics
+  {
+    long long Instances = 0;
+    long long Groups = 0;
+    long long MissingGeometry = 0;
+    long long ReferenceMissing = 0;
+    long long AmbiguousReference = 0;
+    long long GeometryMissing = 0;
+    long long MaterialUnknown = 0;
+    long long IdentityUnverified = 0;
+  };
+  char BOMSearch[512] = { 0 };
+  bool BOMFlatView = false;
+  bool BOMCacheInitialized = false;
+  unsigned long long BOMCacheRevision = 0;
+  bool BOMCacheFlat = false;
+  std::string BOMCacheSearch;
+  BOMStatistics BOMStats;
+  std::string BOMWarning;
+  std::vector<int> BOMVisibleRows;
 };
 
 #endif

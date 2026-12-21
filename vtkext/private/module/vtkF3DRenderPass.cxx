@@ -4,11 +4,14 @@
 #include "vtkF3DHexagonalBokehBlurPass.h"
 #include "vtkF3DImporter.h"
 #include "vtkF3DOpenGLGridMapper.h"
+#include "vtkF3DPostProcessFilter.h"
 #include "vtkF3DPolyDataMapper.h"
 #include "vtkF3DRenderer.h"
 #include "vtkF3DStochasticTransparentPass.h"
 #include "vtkF3DTAAPass.h"
 
+#include <vtkActor.h>
+#include <vtkAlgorithm.h>
 #include <vtkBoundingBox.h>
 #include <vtkCamera.h>
 #include <vtkCameraPass.h>
@@ -17,6 +20,7 @@
 #include <vtkInformationIntegerKey.h>
 #include <vtkInteractorObserver.h>
 #include <vtkLightsPass.h>
+#include <vtkMath.h>
 #include <vtkMatrix4x4.h>
 #include <vtkObjectFactory.h>
 #include <vtkOpaquePass.h>
@@ -27,7 +31,10 @@
 #include <vtkOpenGLVertexBufferObjectGroup.h>
 #include <vtkOverlayPass.h>
 #include <vtkPointData.h>
+#include <vtkPolyData.h>
+#include <vtkPolyDataMapper.h>
 #include <vtkProp.h>
+#include <vtkProperty.h>
 #include <vtkRenderPassCollection.h>
 #include <vtkRenderState.h>
 #include <vtkRenderWindow.h>
@@ -41,6 +48,7 @@
 #include <vtkTextureObject.h>
 #include <vtkToneMappingPass.h>
 #include <vtkTranslucentPass.h>
+#include <vtkTrivialProducer.h>
 #include <vtkUniforms.h>
 #include <vtkVersion.h>
 #include <vtkVolumetricPass.h>
@@ -49,11 +57,285 @@
 #include <vtkOSPRayPass.h>
 #endif
 
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
 #include <sstream>
+#include <vector>
 
 vtkStandardNewMacro(vtkF3DRenderPass);
 
 vtkInformationKeyMacro(vtkF3DRenderPass, RENDER_UI_ONLY, Integer);
+
+namespace
+{
+// 0 disables, 1 forces with diagnostic output, 2 (default) is the conservative automatic mode.
+int GetCadCullMode()
+{
+  static const int mode = []()
+  {
+    const char* value = std::getenv("F3D_CAD_CULL");
+    if (value && value[0] == '0' && value[1] == '\0')
+    {
+      return 0;
+    }
+    if (value && value[0] == '1' && value[1] == '\0')
+    {
+      return 1;
+    }
+    return 2;
+  }();
+  return mode;
+}
+
+// Cheap structural checks on an already-resolved mapper input.
+bool IsStaticTriangleCandidate(vtkActor* actor, vtkPolyDataMapper* mapper, vtkPolyData* input)
+{
+  if (!mapper || !input || actor->GetProperty()->GetRepresentation() != VTK_SURFACE)
+  {
+    return false;
+  }
+  if ((input->GetNumberOfPolys() == 0 && input->GetNumberOfStrips() == 0) ||
+    input->GetNumberOfLines() != 0 || input->GetNumberOfVerts() != 0)
+  {
+    return false;
+  }
+  // Only plain data held by a vtkTrivialProducer or the static importer post-process output
+  // are trusted. Arbitrary pipelines may change geometry during mapper update, after these
+  // bounds were read, so unknown pipelines are kept.
+  vtkAlgorithm* source = mapper->GetInputAlgorithm(0, 0);
+  if (source == nullptr)
+  {
+    return false;
+  }
+  return vtkTrivialProducer::SafeDownCast(source) != nullptr ||
+    vtkF3DPostProcessFilter::SafeDownCast(source) != nullptr;
+}
+
+// Expensive checks, only called for actors already proven outside the frustum.
+bool HasSkinningOrMorphing(vtkActor* actor, vtkPolyData* input)
+{
+  vtkPointData* pointData = input->GetPointData();
+  if (pointData && (pointData->GetArray("WEIGHTS_0") != nullptr ||
+                     pointData->GetArray("JOINTS_0") != nullptr))
+  {
+    return true;
+  }
+  for (int i = 0; i < 4; i++)
+  {
+    const std::string name = "target" + std::to_string(i) + "_position";
+    if (pointData && pointData->GetArray(name.c_str()) != nullptr)
+    {
+      return true;
+    }
+  }
+  vtkUniforms* uniforms = actor->GetShaderProperty()->GetVertexCustomUniforms();
+  return uniforms &&
+    (uniforms->GetUniformTupleType("morphWeights") != vtkUniforms::TupleTypeInvalid ||
+      uniforms->GetUniformTupleType("jointMatrices") != vtkUniforms::TupleTypeInvalid);
+}
+
+// Conservative world AABB from local bounds and the actor affine matrix:
+// center and half-extents multiplied by the absolute matrix.
+bool ComputeWorldBounds(const double local[6], vtkMatrix4x4* matrix, double world[6])
+{
+  for (int i = 0; i < 6; i++)
+  {
+    if (!std::isfinite(local[i]))
+    {
+      return false;
+    }
+  }
+  if (local[0] > local[1] || local[2] > local[3] || local[4] > local[5])
+  {
+    return false;
+  }
+  for (int i = 0; i < 4; i++)
+  {
+    for (int j = 0; j < 4; j++)
+    {
+      if (!std::isfinite(matrix->GetElement(i, j)))
+      {
+        return false;
+      }
+    }
+  }
+  if (std::abs(matrix->GetElement(3, 0)) > 1e-9 || std::abs(matrix->GetElement(3, 1)) > 1e-9 ||
+    std::abs(matrix->GetElement(3, 2)) > 1e-9 || std::abs(matrix->GetElement(3, 3) - 1.0) > 1e-9)
+  {
+    return false;
+  }
+  const double center[3] = {
+    0.5 * (local[0] + local[1]), 0.5 * (local[2] + local[3]), 0.5 * (local[4] + local[5])
+  };
+  const double half[3] = {
+    0.5 * (local[1] - local[0]), 0.5 * (local[3] - local[2]), 0.5 * (local[5] - local[4])
+  };
+  for (int i = 0; i < 3; i++)
+  {
+    const double wc = matrix->GetElement(i, 0) * center[0] + matrix->GetElement(i, 1) * center[1] +
+      matrix->GetElement(i, 2) * center[2] + matrix->GetElement(i, 3);
+    const double wh = std::abs(matrix->GetElement(i, 0)) * half[0] +
+      std::abs(matrix->GetElement(i, 1)) * half[1] + std::abs(matrix->GetElement(i, 2)) * half[2];
+    if (!std::isfinite(wc) || !std::isfinite(wh))
+    {
+      return false;
+    }
+    world[2 * i] = wc - wh;
+    world[2 * i + 1] = wc + wh;
+  }
+  return true;
+}
+
+// Computes inward-pointing, normalized frustum planes (6 * (a, b, c, d)).
+bool GetNormalizedFrustumPlanes(vtkCamera* camera, double aspect, double planes[24])
+{
+  if (!camera || !std::isfinite(aspect) || aspect <= 0.0)
+  {
+    return false;
+  }
+  camera->GetFrustumPlanes(aspect, planes);
+  for (int i = 0; i < 6; i++)
+  {
+    double* p = planes + 4 * i;
+    for (int j = 0; j < 4; j++)
+    {
+      if (!std::isfinite(p[j]))
+      {
+        return false;
+      }
+    }
+    const double n = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+    if (!std::isfinite(n) || n < 1e-12)
+    {
+      return false;
+    }
+    p[0] /= n;
+    p[1] /= n;
+    p[2] /= n;
+    p[3] /= n;
+  }
+  return true;
+}
+
+// Reject camera configurations where the standard frustum/view-height formulas do not apply.
+// Such cameras skip culling altogether.
+bool IsConventionalCamera(vtkCamera* camera, vtkRenderer* renderer)
+{
+  if (!camera)
+  {
+    return false;
+  }
+  if (camera->GetUseHorizontalViewAngle() != 0 ||
+    camera->GetUseExplicitProjectionTransformMatrix() != 0 ||
+    camera->GetExplicitProjectionTransformMatrix() != nullptr ||
+    camera->GetUseOffAxisProjection() != 0 || camera->GetUserTransform() != nullptr ||
+    camera->GetUserViewTransform() != nullptr || camera->GetStereo() != 0)
+  {
+    return false;
+  }
+  const double* windowCenter = camera->GetWindowCenter();
+  if (windowCenter[0] != 0.0 || windowCenter[1] != 0.0)
+  {
+    return false;
+  }
+  const double* viewShear = camera->GetViewShear();
+  if (viewShear[0] != 0.0 || viewShear[1] != 0.0)
+  {
+    return false;
+  }
+  vtkRenderWindow* renderWindow = renderer ? renderer->GetRenderWindow() : nullptr;
+  if (renderWindow && renderWindow->GetStereoRender() != 0)
+  {
+    return false;
+  }
+  return true;
+}
+
+// Estimate view-space metrics once per pass from the scene bounds and camera.
+// height is the scene-center world height used by the automatic mode threshold (and the view
+// height for orthographic projection). pixelMargin is a conservative world-space margin covering
+// several pixels at the far clipping plane (perspective) or across the parallel view height.
+// Returns false on invalid or non-finite input so callers can skip culling.
+bool EstimateViewWorldHeight(const double bounds[6], vtkCamera* camera, double viewportHeight,
+  double& height, double& pixelMargin)
+{
+  if (!camera || !std::isfinite(viewportHeight) || viewportHeight <= 0.0)
+  {
+    return false;
+  }
+  const vtkBoundingBox bbox(bounds);
+  if (!bbox.IsValid())
+  {
+    return false;
+  }
+  if (camera->GetParallelProjection())
+  {
+    const double parallelScale = camera->GetParallelScale();
+    if (!std::isfinite(parallelScale) || parallelScale <= 0.0)
+    {
+      return false;
+    }
+    height = 2.0 * parallelScale;
+    pixelMargin = 4.0 * height / viewportHeight;
+  }
+  else
+  {
+    double position[3];
+    double center[3];
+    camera->GetPosition(position);
+    bbox.GetCenter(center);
+    for (int i = 0; i < 3; i++)
+    {
+      if (!std::isfinite(position[i]) || !std::isfinite(center[i]))
+      {
+        return false;
+      }
+    }
+    const double dx = position[0] - center[0];
+    const double dy = position[1] - center[1];
+    const double dz = position[2] - center[2];
+    const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+    const double viewAngleDegrees = camera->GetViewAngle();
+    if (!std::isfinite(viewAngleDegrees) || !(viewAngleDegrees > 0.0 && viewAngleDegrees < 180.0))
+    {
+      return false;
+    }
+    const double halfAngleTangent = std::tan(0.5 * vtkMath::RadiansFromDegrees(viewAngleDegrees));
+    double clippingRange[2];
+    camera->GetClippingRange(clippingRange);
+    if (!std::isfinite(clippingRange[1]) || clippingRange[1] <= 0.0)
+    {
+      return false;
+    }
+    height = 2.0 * distance * halfAngleTangent;
+    const double farPlaneHeight = 2.0 * clippingRange[1] * halfAngleTangent;
+    pixelMargin = 4.0 * farPlaneHeight / viewportHeight;
+  }
+  return std::isfinite(height) && height > 0.0 && std::isfinite(pixelMargin) &&
+    pixelMargin >= 0.0;
+}
+
+// Conservative AABB vs frustum test with an extra world-space margin.
+bool BoundsOutsideFrustum(const double bounds[6], const double planes[24], double margin)
+{
+  for (int i = 0; i < 6; i++)
+  {
+    const double* p = planes + 4 * i;
+    const double x = p[0] >= 0.0 ? bounds[1] : bounds[0];
+    const double y = p[1] >= 0.0 ? bounds[3] : bounds[2];
+    const double z = p[2] >= 0.0 ? bounds[5] : bounds[4];
+    const double maxDist = p[0] * x + p[1] * y + p[2] * z + p[3] +
+      margin * (std::abs(p[0]) + std::abs(p[1]) + std::abs(p[2]));
+    if (maxDist < 0.0)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+}
 
 // ----------------------------------------------------------------------------
 void vtkF3DRenderPass::PrintSelf(ostream& os, vtkIndent indent)
@@ -99,6 +381,53 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
   this->MainProps.clear();
   this->ReflectionProps.clear();
 
+  std::vector<vtkF3DOpenGLGridMapper*> gridMappers;
+
+  // Cull static mesh actors outside the camera frustum from the main pass only.
+  // Reflection props are kept complete below, and the main props order is preserved.
+  const int cullMode = GetCadCullMode();
+  bool cullEnabled = cullMode != 0 && !this->UseRaytracing && s->GetRenderer() != nullptr;
+  double planes[24];
+  vtkCamera* camera = nullptr;
+  double viewWorldHeight = 0.0;
+  double pixelMargin = 0.0;
+  double viewportHeight = 0.0;
+  if (cullEnabled)
+  {
+    vtkRenderer* renderer = s->GetRenderer();
+    camera = renderer->GetActiveCamera();
+    const int* viewportSize = renderer->GetSize();
+    if (viewportSize)
+    {
+      viewportHeight = viewportSize[1];
+    }
+    // Small scenes skip culling before any camera work in automatic mode.
+    if (cullMode == 2 && s->GetPropArrayCount() < 256)
+    {
+      cullEnabled = false;
+    }
+    if (cullEnabled && !IsConventionalCamera(camera, renderer))
+    {
+      cullEnabled = false;
+    }
+    if (cullEnabled)
+    {
+      cullEnabled = EstimateViewWorldHeight(
+        this->Bounds, camera, viewportHeight, viewWorldHeight, pixelMargin);
+    }
+    if (cullEnabled && cullMode == 2)
+    {
+      // Automatic mode: only large scenes viewed clearly zoomed in benefit from culling.
+      const double diagonal = vtkBoundingBox(this->Bounds).GetDiagonalLength();
+      cullEnabled = std::isfinite(diagonal) && diagonal > 3.0 * viewWorldHeight;
+    }
+    if (cullEnabled)
+    {
+      cullEnabled = GetNormalizedFrustumPlanes(camera, renderer->GetTiledAspectRatio(), planes);
+    }
+  }
+  int culledCount = 0;
+
   // assign props to the correct pass
   vtkProp* const* props = s->GetPropArray();
   for (int i = 0; i < s->GetPropArrayCount(); i++)
@@ -122,7 +451,15 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
       else
       {
         vtkActor* actor = vtkActor::SafeDownCast(prop);
+        const bool isGrid = actor && actor->GetMapper() &&
+          vtkF3DOpenGLGridMapper::SafeDownCast(actor->GetMapper()) != nullptr;
 
+        if (isGrid)
+        {
+          gridMappers.push_back(vtkF3DOpenGLGridMapper::SafeDownCast(actor->GetMapper()));
+        }
+
+        bool cull = false;
         if (actor)
         {
           vtkPolyDataMapper* polyMapper = vtkPolyDataMapper::SafeDownCast(actor->GetMapper());
@@ -196,13 +533,35 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
 #endif
                 }
               }
+
+              if (cullEnabled && !isGrid && IsStaticTriangleCandidate(actor, polyMapper, input))
+              {
+                double worldBounds[6];
+                if (ComputeWorldBounds(input->GetBounds(), actor->GetMatrix(), worldBounds))
+                {
+                  const double dx = worldBounds[1] - worldBounds[0];
+                  const double dy = worldBounds[3] - worldBounds[2];
+                  const double dz = worldBounds[5] - worldBounds[4];
+                  const double margin =
+                    std::max(0.02 * std::sqrt(dx * dx + dy * dy + dz * dz), pixelMargin);
+                  cull = BoundsOutsideFrustum(worldBounds, planes, margin) &&
+                    !HasSkinningOrMorphing(actor, input);
+                }
+              }
             }
           }
         }
 
-        this->MainProps.push_back(prop);
+        if (cull)
+        {
+          culledCount++;
+        }
+        else
+        {
+          this->MainProps.push_back(prop);
+        }
 
-        if (!actor || vtkF3DOpenGLGridMapper::SafeDownCast(actor->GetMapper()) == nullptr)
+        if (!isGrid)
         {
           // Do not add the grid into the reflective actors
           this->ReflectionProps.push_back(prop);
@@ -211,26 +570,27 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
     }
   }
 
+  if (cullMode == 1 && cullEnabled)
+  {
+    static std::atomic<bool> loggedCull{ false };
+    if (!loggedCull.exchange(true))
+    {
+      F3DLog::Print(F3DLog::Severity::Info,
+        "F3D_CAD_CULL: culled " + std::to_string(culledCount) + " of " +
+          std::to_string(this->MainProps.size() + culledCount) + " main pass props");
+    }
+  }
+
   // Grid actors can become visible after this pass was initialized (for instance when the
   // first model is loaded into an empty scene). Always refresh their reflection textures.
-  auto bindReflectionTextures = [this, s]()
+  auto bindReflectionTextures = [this, &gridMappers]()
   {
-    vtkProp* const* currentProps = s->GetPropArray();
-    for (int i = 0; i < s->GetPropArrayCount(); i++)
+    for (vtkF3DOpenGLGridMapper* gridMapper : gridMappers)
     {
-      vtkActor* actor = vtkActor::SafeDownCast(currentProps[i]);
-      if (actor)
-      {
-        vtkF3DOpenGLGridMapper* gridMapper =
-          vtkF3DOpenGLGridMapper::SafeDownCast(actor->GetMapper());
-        if (gridMapper)
-        {
-          gridMapper->SetReflectionColorTexture(
-            this->BakeReflectionPass ? this->BakeReflectionPass->GetColorTexture() : nullptr);
-          gridMapper->SetReflectionDepthTexture(
-            this->BakeReflectionPass ? this->BakeReflectionPass->GetDepthTexture() : nullptr);
-        }
-      }
+      gridMapper->SetReflectionColorTexture(
+        this->BakeReflectionPass ? this->BakeReflectionPass->GetColorTexture() : nullptr);
+      gridMapper->SetReflectionDepthTexture(
+        this->BakeReflectionPass ? this->BakeReflectionPass->GetDepthTexture() : nullptr);
     }
   };
 

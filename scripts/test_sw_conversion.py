@@ -2,6 +2,7 @@
 import argparse
 from contextlib import redirect_stderr
 import io
+import math
 import os
 from unittest.mock import patch
 import json
@@ -15,6 +16,8 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ROOT / "payload/usr/share/f3d-clip"
+PAIR_STEP = ROOT / "testing/measurements/pair.step"
+TESS_CIRCLE_MAGIC = b"F3DOCCT\0"
 sys.path.insert(0, str(HELPERS))
 
 from opensw_vendor.sldprt import builtin, dcl
@@ -23,7 +26,7 @@ from opensw_vendor.sldprt.container import SECTION_MAGIC
 from opensw_vendor.sldprt.load import load_model
 from opensw_vendor.sldprt.local_body import _payload
 from opensw_vendor.sldprt.step import write_step
-from sw_convert import GltfBuilder, part_display_mesh
+from sw_convert import GltfBuilder, part_display_mesh, read_tess_bin
 from sw_progress import AssemblyProgress
 
 
@@ -42,6 +45,71 @@ def make_fixture(path):
     header = struct.pack("<6s5I", bytes.fromhex("140006000800"), 1, zlib.crc32(raw),
                          len(packed), len(raw), len(name))
     path.write_bytes(header + name + packed)
+
+
+def find_tess_binary():
+    override = os.environ.get("F3D_STEP_TESS")
+    if override:
+        candidate = Path(override)
+        return candidate if candidate.is_file() else None
+    names = ("f3d-step-tess.exe",) if os.name == "nt" else ("f3d-step-tess",)
+    folders = (
+        ROOT / "payload/opt/f3d-clip/bin",
+        ROOT / "bin",
+        ROOT / "build/plugins/occt",
+        ROOT / "build/plugins/occt/Release",
+    )
+    for folder in folders:
+        for name in names:
+            candidate = folder / name
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def tess_binary(bodies, extension=b""):
+    out = bytearray(struct.pack("<I", len(bodies)))
+    for verts, indices in bodies:
+        out += struct.pack("<II", len(verts) // 3, len(indices))
+        out += struct.pack(f"<{len(verts)}f", *verts)
+        out += struct.pack(f"<{len(indices)}I", *indices)
+    out += extension
+    return bytes(out)
+
+
+def circle_extension(circle_bodies, *, magic=TESS_CIRCLE_MAGIC, version=1, body_count=None):
+    out = bytearray(magic)
+    out += struct.pack(
+        "<II", version, len(circle_bodies) if body_count is None else body_count)
+    for rows in circle_bodies:
+        out += struct.pack("<I", len(rows))
+    for rows in circle_bodies:
+        for row in rows:
+            out += struct.pack("<9d", *row)
+    return bytes(out)
+
+
+def export_step_gltf(step_path, target_gltf, tess_bin):
+    """Run f3d-step-tess and export its bodies through the real GltfBuilder."""
+    step_path = Path(step_path)
+    target_gltf = Path(target_gltf)
+    target_gltf.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="f3d_step_") as tmp:
+        out_bin = Path(tmp) / "mesh.bin"
+        proc = subprocess.run(
+            [str(tess_bin), str(step_path), str(out_bin)],
+            capture_output=True, text=True, check=False, timeout=60)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr or f"f3d-step-tess exited {proc.returncode}")
+        bodies = read_tess_bin(out_bin)
+    builder = GltfBuilder()
+    mesh_id = builder.add_mesh(
+        [(verts, indices, None, circles) for verts, indices, circles in bodies])
+    if mesh_id is None:
+        raise RuntimeError(f"no geometry tessellated from {step_path}")
+    root_id = builder.add_node(step_path.stem, mesh_id=mesh_id)
+    builder.write(target_gltf, [root_id])
+    return json.loads(target_gltf.read_text(encoding="utf-8"))
 
 
 class ConversionTests(unittest.TestCase):
@@ -99,6 +167,207 @@ class ConversionTests(unittest.TestCase):
             with self.assertRaises(BinaryError):
                 parse_nodes(invalid, 0, base, fixed_layout=True)
 
+    def test_tess_old_format_and_no_circles(self):
+        verts = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+        indices = [0, 1, 2]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy.bin"
+            path.write_bytes(tess_binary([(verts, indices)]))
+            bodies = read_tess_bin(path)
+            self.assertEqual(len(bodies), 1)
+            body_verts, body_indices, circles = bodies[0]
+            self.assertEqual(list(body_indices), indices)
+            self.assertEqual(body_verts, [1.0, 3.0, -2.0, 4.0, 6.0, -5.0, 7.0, 9.0, -8.0])
+            self.assertIsNone(circles)
+
+            # An extension with empty counts still leaves the primitive unchanged.
+            path.write_bytes(tess_binary([(verts, indices)], circle_extension([[]])))
+            self.assertIsNone(read_tess_bin(path)[0][2])
+
+            builder = GltfBuilder()
+            builder.add_mesh([(body_verts, body_indices, None)])
+            baseline = builder.meshes[0]["primitives"][0]
+            builder = GltfBuilder()
+            builder.add_mesh([(body_verts, body_indices, None, None)])
+            self.assertEqual(builder.meshes[0]["primitives"][0], baseline)
+            self.assertNotIn("extras", builder.meshes[0]["primitives"][0])
+            self.assertEqual(builder.blob, struct.pack("<9f3I", *body_verts, *body_indices))
+
+    def test_tess_multi_body_circles(self):
+        bodies_in = [
+            ([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], [0, 1, 2]),
+            ([2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0], [0, 1, 2]),
+        ]
+        rows0 = [
+            [1.0, 2.0, 3.0, 6.0, 2.0, 3.0, 1.0, 7.0, 3.0],
+            [10.0, 20.0, 30.0, 10.0, 25.0, 30.0, 10.0, 20.0, 35.0],
+        ]
+        rows1 = [[-1.0, 0.0, 2.5, 4.0, 0.0, 2.5, -1.0, 5.0, 2.5]]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "multi.bin"
+            path.write_bytes(tess_binary(bodies_in, circle_extension([rows0, rows1])))
+            bodies = read_tess_bin(path)
+            self.assertEqual(len(bodies), 2)
+            self.assertEqual(len(bodies[0][2]), 2)
+            self.assertEqual(len(bodies[1][2]), 1)
+            expected0 = [1.0, 3.0, -2.0, 6.0, 3.0, -2.0, 1.0, 3.0, -7.0]
+            expected1 = [-1.0, 2.5, 0.0, 4.0, 2.5, 0.0, -1.0, 2.5, -5.0]
+            for got, want in zip(bodies[0][2][0], expected0):
+                self.assertAlmostEqual(got, want, places=12)
+            for got, want in zip(bodies[1][2][0], expected1):
+                self.assertAlmostEqual(got, want, places=12)
+            builder = GltfBuilder()
+            mesh_id = builder.add_mesh([(v, i, None, c) for v, i, c in bodies])
+            target = Path(tmp) / "multi.gltf"
+            root_id = builder.add_node("multi", mesh_id=mesh_id)
+            builder.write(target, [root_id])
+            prims = json.loads(target.read_text(encoding="utf-8"))["meshes"][0]["primitives"]
+            self.assertEqual(len(prims), 2)
+            self.assertEqual(len(prims[0]["extras"]["f3dOcctCirclesV1"]), 2)
+            self.assertEqual(len(prims[1]["extras"]["f3dOcctCirclesV1"][0]), 9)
+            for got, want in zip(prims[1]["extras"]["f3dOcctCirclesV1"][0], expected1):
+                self.assertAlmostEqual(got, want, places=12)
+
+    def test_tess_corrupt_extension(self):
+        bodies_in = [
+            ([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], [0, 1, 2]),
+            ([2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0], [0, 1, 2]),
+        ]
+        rows = [[1.0, 2.0, 3.0, 6.0, 2.0, 3.0, 1.0, 7.0, 3.0]]
+        base = tess_binary(bodies_in)
+        extension = circle_extension([rows, []])
+        nan_extension = (
+            TESS_CIRCLE_MAGIC + struct.pack("<II", 1, 2) + struct.pack("<II", 1, 0)
+            + struct.pack("<9d", *([float("nan")] * 9)))
+        cases = [
+            base + extension[:-1],
+            base + extension + b"x",
+            base + extension[:10],
+            base + b"BADMAGIC" + extension[8:],
+            base + extension[:8] + struct.pack("<I", 2) + extension[12:],
+            base + extension[:12] + struct.pack("<I", 3) + extension[16:],
+            base + extension[:16] + struct.pack("<I", 0xFFFFFFFF) + extension[20:],
+            base + nan_extension,
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            valid_path = Path(tmp) / "valid.bin"
+            valid_path.write_bytes(base + extension)
+            valid_bodies = read_tess_bin(valid_path)
+            self.assertEqual(len(valid_bodies[0][2]), 1)
+            self.assertIsNone(valid_bodies[1][2])
+            for index, data in enumerate(cases):
+                path = Path(tmp) / f"bad{index}.bin"
+                path.write_bytes(data)
+                bodies = read_tess_bin(path)
+                self.assertEqual(len(bodies), 2)
+                for got, expected in zip(bodies, valid_bodies):
+                    self.assertEqual(got[0], expected[0])
+                    self.assertEqual(got[1], expected[1])
+                    self.assertIsNone(got[2])
+                builder = GltfBuilder()
+                builder.add_mesh([(v, i, None, c) for v, i, c in bodies])
+                for prim in builder.meshes[0]["primitives"]:
+                    self.assertNotIn("extras", prim)
+
+    def test_pair_step_circles(self):
+        tess_bin = find_tess_binary()
+        if tess_bin is None:
+            self.skipTest("f3d-step-tess build unavailable")
+        if not PAIR_STEP.is_file():
+            self.skipTest("pair.step fixture unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out_bin = tmp / "pair.bin"
+            proc = subprocess.run(
+                [str(tess_bin), str(PAIR_STEP), str(out_bin)],
+                capture_output=True, text=True, check=False, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            bodies = read_tess_bin(out_bin)
+            self.assertEqual(len(bodies), 2)
+
+            axis_centers = []
+            hole_centers_by_body = []
+            for body_verts, body_indices, circles in bodies:
+                self.assertTrue(body_verts and body_indices and circles)
+                self.assertEqual(len(circles), 4)
+                hole_centers = []
+                small_radii = []
+                for row in circles:
+                    self.assertEqual(len(row), 9)
+                    center = row[0:3]
+                    u = row[3:6]
+                    v = row[6:9]
+                    du = [u[k] - center[k] for k in range(3)]
+                    dv = [v[k] - center[k] for k in range(3)]
+                    ru = math.sqrt(sum(x * x for x in du))
+                    rv = math.sqrt(sum(x * x for x in dv))
+                    self.assertGreater(ru, 0.0)
+                    self.assertAlmostEqual(ru, rv, places=6)
+                    self.assertLess(
+                        abs(sum(a * b for a, b in zip(du, dv))), 1e-6 * ru * rv)
+                    # The transformed cylinder axis must be glTF Y, not SW Z.
+                    cross = [
+                        du[1] * dv[2] - du[2] * dv[1],
+                        du[2] * dv[0] - du[0] * dv[2],
+                        du[0] * dv[1] - du[1] * dv[0],
+                    ]
+                    self.assertAlmostEqual(abs(cross[1]) / (ru * rv), 1.0, places=6)
+                    self.assertLess(abs(cross[0]) / (ru * rv), 1e-6)
+                    self.assertLess(abs(cross[2]) / (ru * rv), 1e-6)
+                    # Radius vectors lie in the glTF XZ plane after Z-up -> Y-up.
+                    self.assertLess(abs(du[1]), 1e-6 * ru)
+                    self.assertLess(abs(dv[1]), 1e-6 * rv)
+                    if abs(ru - 5.123456) < 1e-4:
+                        small_radii.append(ru)
+                        hole_centers.append(center)
+                    else:
+                        self.assertAlmostEqual(ru, 10.0, places=4)
+                self.assertEqual(len(small_radii), 2)
+                for radius in small_radii:
+                    self.assertAlmostEqual(2.0 * radius, 10.246912, places=4)
+                self.assertEqual(len(hole_centers), 2)
+                axis_x = hole_centers[0][0]
+                if abs(axis_x) < 12.0:
+                    self.assertAlmostEqual(axis_x, 0.0, places=4)
+                else:
+                    self.assertAlmostEqual(axis_x, 24.0, places=4)
+                axis_centers.append(axis_x)
+                xs = body_verts[0::3]
+                self.assertAlmostEqual(min(xs), axis_x - 10.0, delta=0.25)
+                self.assertAlmostEqual(max(xs), axis_x + 10.0, delta=0.25)
+                self.assertEqual(
+                    sorted(round(center[1], 6) for center in hole_centers), [0.0, 4.0])
+                for center in hole_centers:
+                    self.assertAlmostEqual(center[0], axis_x, places=4)
+                    self.assertAlmostEqual(center[2], 0.0, places=4)
+                hole_centers_by_body.append(
+                    {round(center[1], 6): center for center in hole_centers})
+
+            self.assertAlmostEqual(sorted(axis_centers)[0], 0.0, places=4)
+            self.assertAlmostEqual(sorted(axis_centers)[1], 24.0, places=4)
+            center_distance = math.dist(
+                hole_centers_by_body[0][4.0], hole_centers_by_body[1][4.0])
+            self.assertAlmostEqual(center_distance, 24.0, places=4)
+
+            target = tmp / "pair.gltf"
+            scene = export_step_gltf(PAIR_STEP, target, tess_bin)
+            prims = scene["meshes"][0]["primitives"]
+            self.assertEqual(len(prims), 2)
+            for prim, body in zip(prims, bodies):
+                rows = prim.get("extras", {}).get("f3dOcctCirclesV1")
+                self.assertIsNotNone(rows)
+                self.assertEqual(len(rows), 4)
+                for row in rows:
+                    self.assertEqual(len(row), 9)
+                self.assertEqual(rows, body[2])
+            bounds = sorted(
+                (accessor["min"][0], accessor["max"][0])
+                for accessor in scene["accessors"] if accessor["type"] == "VEC3")
+            self.assertEqual(len(bounds), 2)
+            for got, want in zip(bounds, ((-10.0, 10.0), (14.0, 34.0))):
+                self.assertAlmostEqual(got[0], want[0], delta=0.25)
+                self.assertAlmostEqual(got[1], want[1], delta=0.25)
+
     def test_local_samples(self):
         fixtures = ROOT / "validation/ubuntu-packages"
         if not fixtures.exists():
@@ -125,8 +394,16 @@ class ConversionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--fixture", type=Path)
+    parser.add_argument(
+        "--fixture", type=Path,
+        help="Write synthetic SLDPRT file, or pair STEP glTF when path ends with .gltf")
     args = parser.parse_args()
     if args.fixture:
-        make_fixture(args.fixture)
+        if args.fixture.suffix.casefold() == ".gltf":
+            tess_bin = find_tess_binary()
+            if tess_bin is None:
+                raise SystemExit("f3d-step-tess build unavailable")
+            export_step_gltf(PAIR_STEP, args.fixture, tess_bin)
+        else:
+            make_fixture(args.fixture)
     unittest.main(argv=[sys.argv[0]])

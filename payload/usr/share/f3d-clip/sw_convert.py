@@ -858,28 +858,89 @@ def extract_container_meshes(container_source, wanted_paths, progress=None):
     return path_to_mid, unique_meshes
 
 
+_TESS_CIRCLE_MAGIC = b"F3DOCCT\0"
+_TESS_CIRCLE_VERSION = 1
+_TESS_CIRCLE_BYTES = 9 * 8
+
+
+def _read_tess_circles(raw, offset, num_bodies):
+    """Parse the optional per-body full-circle extension appended by f3d-step-tess."""
+    if offset >= len(raw):
+        return None
+    if len(raw) - offset < 16 or raw[offset:offset + 8] != _TESS_CIRCLE_MAGIC:
+        return None
+    version, body_count = struct.unpack_from("<II", raw, offset + 8)
+    offset += 16
+    if version != _TESS_CIRCLE_VERSION or body_count != num_bodies:
+        return None
+    if body_count > (len(raw) - offset) // 4:
+        return None
+    counts = struct.unpack_from(f"<{body_count}I", raw, offset) if body_count else ()
+    offset += body_count * 4
+    remaining = len(raw) - offset
+    if remaining % _TESS_CIRCLE_BYTES or sum(counts) != remaining // _TESS_CIRCLE_BYTES:
+        return None
+    result = []
+    for count in counts:
+        rows = []
+        for _ in range(count):
+            values = struct.unpack_from("<9d", raw, offset)
+            offset += _TESS_CIRCLE_BYTES
+            if not all(math.isfinite(value) for value in values):
+                return None
+            row = []
+            for i in (0, 3, 6):
+                # OCCT Z-up mm -> glTF Y-up mm: (x, y, z) -> (x, z, -y)
+                row.extend((values[i], values[i + 2], -values[i + 1]))
+            rows.append(row)
+        result.append(rows)
+    return result
+
+
 def read_tess_bin(bin_path):
-    """Read binary output of f3d-step-tess -> list of (verts_gltf_flat, indices) per body."""
+    """Read binary output of f3d-step-tess -> list of (verts_gltf_flat, indices, circles).
+
+    circles is a list of 9-double rows (centre, two radius endpoints) in glTF Y-up mm,
+    or None when the body has no valid circle metadata.
+    """
     raw = Path(bin_path).read_bytes()
     if len(raw) < 4:
         return []
     offset = 0
     (num_bodies,) = struct.unpack_from("<I", raw, offset)
     offset += 4
-    bodies = []
+    parsed = []
     for _ in range(num_bodies):
+        if offset + 8 > len(raw):
+            raise ValueError("truncated f3d-step-tess output")
         n_verts, n_idx = struct.unpack_from("<II", raw, offset)
         offset += 8
+        vert_bytes = n_verts * 12
+        idx_bytes = n_idx * 4
+        if offset + vert_bytes + idx_bytes > len(raw):
+            raise ValueError("truncated f3d-step-tess output")
         raw_verts = struct.unpack_from(f"<{n_verts * 3}f", raw, offset)
-        offset += n_verts * 12
+        offset += vert_bytes
         indices = list(struct.unpack_from(f"<{n_idx}I", raw, offset))
-        offset += n_idx * 4
+        offset += idx_bytes
         # Swizzle OCCT Z-up mm -> glTF Y-up mm: (x, y, z) -> (x, z, -y)
         verts = []
         for i in range(0, len(raw_verts), 3):
             verts.extend((raw_verts[i], raw_verts[i + 2], -raw_verts[i + 1]))
+        parsed.append((verts, indices))
+    circles_by_body = None
+    try:
+        circles_by_body = _read_tess_circles(raw, offset, num_bodies)
+    except Exception:
+        # Corrupt optional metadata must never invalidate the mesh.
+        circles_by_body = None
+    bodies = []
+    for index, (verts, indices) in enumerate(parsed):
         if indices:
-            bodies.append((verts, indices))
+            circles = None
+            if circles_by_body is not None:
+                circles = circles_by_body[index] or None
+            bodies.append((verts, indices, circles))
     return bodies
 
 
@@ -887,7 +948,7 @@ def tessellate_parts_brep(part_requests, tess_bin, lin_defl=0.1, ang_defl=0.5, p
     """Convert SolidWorks parts via pure-Python OpenSW->STEP + OCCT f3d-step-tess.
 
     part_requests: list of (key, Path, configuration)
-    Returns dict: key -> list of (verts_gltf_flat, indices) per body.
+    Returns dict: key -> list of (verts_gltf_flat, indices, circles_or_None) per body.
     """
     if not part_requests:
         return {}
@@ -979,9 +1040,11 @@ class GltfBuilder:
         return self.material_index[key]
 
     def add_mesh(self, primitives):
-        """primitives: list of (verts_flat, indices, material_dict_or_None) -> glTF mesh index."""
+        """primitives: list of (verts_flat, indices, material_dict_or_None[, circles]) -> mesh index."""
         gltf_prims = []
-        for verts, indices, material in primitives:
+        for primitive in primitives:
+            verts, indices, material = primitive[0], primitive[1], primitive[2]
+            circles = primitive[3] if len(primitive) > 3 else None
             if not verts or not indices:
                 continue
             n_verts = len(verts) // 3
@@ -1016,6 +1079,16 @@ class GltfBuilder:
             })
 
             prim = {"attributes": {"POSITION": v_acc}, "indices": i_acc}
+            if circles:
+                rows = []
+                for row in circles:
+                    if len(row) != 9:
+                        continue
+                    values = [float(value) for value in row]
+                    if all(math.isfinite(value) for value in values):
+                        rows.append(values)
+                if rows:
+                    prim["extras"] = {"f3dOcctCirclesV1": rows}
             mat_id = self._material_id(material)
             if mat_id is not None:
                 prim["material"] = mat_id
@@ -1097,11 +1170,13 @@ def convert_part(source, target, *, mode, use_appearance, tess_bin):
 
     builder = GltfBuilder()
     prims = []
-    for idx, (verts, indices) in enumerate(bodies):
+    for idx, body in enumerate(bodies):
+        verts, indices = body[0], body[1]
+        circles = body[2] if len(body) > 2 else None
         mat = None
         if catalog is not None and record is not None:
             mat = catalog.for_piece(record, idx if used_mode == "brep" else None, len(bodies))
-        prims.append((verts, indices, mat))
+        prims.append((verts, indices, mat, circles))
     mesh_id = builder.add_mesh(prims)
     root_id = builder.add_node(source.stem, mesh_id=mesh_id)
     builder.write(target, [root_id])
@@ -1254,11 +1329,13 @@ def _convert_assembly(source, target, mode, use_appearance, tess_bin, progress):
         cache_key = (geom_key, rec_key)
         if cache_key not in gltf_mesh_cache:
             prims = []
-            for idx, (verts, indices) in enumerate(bodies):
+            for idx, body in enumerate(bodies):
+                verts, indices = body[0], body[1]
+                circles = body[2] if len(body) > 2 else None
                 mat = None
                 if catalog is not None and record is not None:
                     mat = catalog.for_piece(record, idx if is_brep else None, len(bodies))
-                prims.append((verts, indices, mat))
+                prims.append((verts, indices, mat, circles))
             gltf_mesh_cache[cache_key] = builder.add_mesh(prims)
         return gltf_mesh_cache[cache_key]
 

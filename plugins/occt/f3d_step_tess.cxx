@@ -1,16 +1,25 @@
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
 #include <Poly_Triangulation.hxx>
 #include <STEPControl_Reader.hxx>
+#include <Standard_Failure.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <TopAbs_ShapeEnum.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Vec.hxx>
 
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -25,6 +34,7 @@ struct BodyMesh
 {
   std::vector<float> Vertices;
   std::vector<uint32_t> Indices;
+  std::vector<std::array<double, 9>> Circles;
 };
 
 void CollectFaces(const TopoDS_Shape& shape, BodyMesh& out)
@@ -69,6 +79,64 @@ void CollectFaces(const TopoDS_Shape& shape, BodyMesh& out)
   }
 }
 
+void CollectCircles(const TopoDS_Shape& shape, BodyMesh& out)
+{
+  const double twoPi = 2.0 * std::acos(-1.0);
+  TopTools_IndexedMapOfShape edges;
+  TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+  for (int i = 1; i <= edges.Extent(); ++i)
+  {
+    const TopoDS_Edge& edge = TopoDS::Edge(edges(i));
+    if (BRep_Tool::Degenerated(edge) || !BRep_Tool::IsClosed(edge))
+    {
+      continue;
+    }
+    try
+    {
+      BRepAdaptor_Curve curve(edge);
+      if (curve.GetType() != GeomAbs_Circle)
+      {
+        continue;
+      }
+      const double first = curve.FirstParameter();
+      const double last = curve.LastParameter();
+      if (!std::isfinite(first) || !std::isfinite(last) ||
+        std::abs(last - first - twoPi) > 1e-9)
+      {
+        continue;
+      }
+      const gp_Circ circle = curve.Circle();
+      const double radius = circle.Radius();
+      if (!std::isfinite(radius) || radius <= 0.0)
+      {
+        continue;
+      }
+      const gp_Pnt c = circle.Location();
+      const gp_Pnt u = c.Translated(gp_Vec(circle.XAxis().Direction()) * radius);
+      const gp_Pnt v = c.Translated(gp_Vec(circle.YAxis().Direction()) * radius);
+      const std::array<double, 9> row = { c.X(), c.Y(), c.Z(), u.X(), u.Y(), u.Z(), v.X(),
+        v.Y(), v.Z() };
+      bool finite = true;
+      for (const double value : row)
+      {
+        if (!std::isfinite(value))
+        {
+          finite = false;
+          break;
+        }
+      }
+      if (finite)
+      {
+        out.Circles.push_back(row);
+      }
+    }
+    catch (const Standard_Failure&)
+    {
+      // Some imported edges only expose a p-curve. Mesh fallback, no circle metadata.
+    }
+  }
+}
+
 bool TessellateStep(
   const std::string& inputPath, const std::string& outputPath, double linDefl, double angDefl)
 {
@@ -92,10 +160,12 @@ bool TessellateStep(
   std::vector<BodyMesh> bodies;
   for (TopExp_Explorer exp(root, TopAbs_SOLID); exp.More(); exp.Next())
   {
+    const TopoDS_Shape& shape = exp.Current();
     BodyMesh body;
-    CollectFaces(exp.Current(), body);
+    CollectFaces(shape, body);
     if (!body.Indices.empty())
     {
+      CollectCircles(shape, body);
       bodies.push_back(std::move(body));
     }
   }
@@ -105,6 +175,7 @@ bool TessellateStep(
     CollectFaces(root, body);
     if (!body.Indices.empty())
     {
+      CollectCircles(root, body);
       bodies.push_back(std::move(body));
     }
   }
@@ -128,6 +199,36 @@ bool TessellateStep(
       reinterpret_cast<const char*>(body.Vertices.data()), body.Vertices.size() * sizeof(float));
     out.write(
       reinterpret_cast<const char*>(body.Indices.data()), body.Indices.size() * sizeof(uint32_t));
+  }
+
+  bool hasCircles = false;
+  for (const auto& body : bodies)
+  {
+    if (!body.Circles.empty())
+    {
+      hasCircles = true;
+      break;
+    }
+  }
+  if (hasCircles)
+  {
+    static constexpr char kCircleMagic[8] = { 'F', '3', 'D', 'O', 'C', 'C', 'T', '\0' };
+    constexpr uint32_t kCircleVersion = 1;
+    out.write(kCircleMagic, sizeof(kCircleMagic));
+    out.write(reinterpret_cast<const char*>(&kCircleVersion), sizeof(kCircleVersion));
+    out.write(reinterpret_cast<const char*>(&numBodies), sizeof(numBodies));
+    for (const auto& body : bodies)
+    {
+      const uint32_t count = static_cast<uint32_t>(body.Circles.size());
+      out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+    }
+    for (const auto& body : bodies)
+    {
+      for (const auto& circle : body.Circles)
+      {
+        out.write(reinterpret_cast<const char*>(circle.data()), 9 * sizeof(double));
+      }
+    }
   }
   return static_cast<bool>(out);
 }

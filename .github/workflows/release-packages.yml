@@ -77,11 +77,14 @@ jobs:
         with:
           name: pkg-ubuntu
           path: out-ubuntu
+      - name: Generate and check synthetic SW display mesh
+        run: python3 scripts/test_sw_conversion.py --fixture fixture.SLDPRT
       - name: Install and render in a clean Ubuntu container
         run: |
           docker run --rm \
             -v "$PWD/out-ubuntu:/packages:ro" \
             -v "$PWD/packaging/ubuntu/smoke.sh:/smoke.sh:ro" \
+            -v "$PWD/fixture.SLDPRT:/fixture.SLDPRT:ro" \
             -v "$PWD/packaging/ubuntu/fixture.stp:/fixture.stp:ro" \
             "ubuntu:${{ matrix.ubuntu }}" bash /smoke.sh \
             "${{ matrix.package }}" "${{ needs.meta.outputs.version }}"

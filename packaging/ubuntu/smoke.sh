@@ -42,12 +42,16 @@ runuser -u nobody -- xvfb-run -a "$viewer" /fixture.stp --resolution=320,240 \
   --output="$cache/step.png" > "$cache/step.log" 2>&1 || { cat "$cache/step.log"; exit 1; }
 cat "$cache/step.log"
 test -s "$cache/step.png"
-if [ -f /fixture.SLDPRT ]; then
-  mkdir "$cache/model"
-  install -m644 /fixture.SLDPRT "$cache/model/fixture.SLDPRT"
-  runuser -u nobody -- xvfb-run -a "$viewer" "$cache/model/fixture.SLDPRT" --resolution=320,240 \
-    --output="$cache/sw.png" > "$cache/sw.log" 2>&1 || { cat "$cache/sw.log"; exit 1; }
-  cat "$cache/sw.log"
-  test -s "$cache/sw.png"
-fi
-echo "$PRETTY_NAME $format rendered a STEP model"
+test -s /fixture.SLDPRT
+runuser -u nobody -- xvfb-run -a "$viewer" /fixture.SLDPRT --resolution=320,240 \
+  --output="$cache/sw.png" > "$cache/sw.log" 2>&1 || { cat "$cache/sw.log"; exit 1; }
+cat "$cache/sw.log"
+test -s "$cache/sw.png"
+test -n "$(find "$cache/swview-native" -name sw.bin -size +0c -print -quit)"
+# Request the dialog command in a running viewer without a desktop file chooser.
+echo open_file_dialog > "$cache/open.txt"
+runuser -u nobody -- env CTEST_OPEN_DIALOG_FILE=/fixture.SLDPRT xvfb-run -a "$viewer" \
+  --command-script="$cache/open.txt" --resolution=320,240 --output="$cache/inapp.png" \
+  > "$cache/inapp.log" 2>&1 || { cat "$cache/inapp.log"; exit 1; }
+test -s "$cache/inapp.png"
+echo "$PRETTY_NAME $format rendered STEP and SLDPRT models including in-app import"

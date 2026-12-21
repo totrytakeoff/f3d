@@ -7,3 +7,4 @@ updated_by: planner
 - [x] task001 交互式 SW 加载，详见 tasks/task001/plan.md。
 - [x] task002 从命令行或系统直接打开 SW 时先显示窗口
 - [x] task003 建立可复测的大装配加载、旋转和拾取基准
+- [x] task004 在拾取前排除射线不可能碰到的实例

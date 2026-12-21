@@ -95,6 +95,7 @@
 #include <vtkTransform.h>
 #include <vtkUniforms.h>
 #include <vtkVersion.h>
+#include <vtkVector.h>
 #include <vtkVolumeProperty.h>
 #include <vtkXMLImageDataReader.h>
 #include <vtkXMLImageDataWriter.h>
@@ -125,8 +126,10 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <sstream>
+#include <unordered_set>
 
 namespace
 {
@@ -2477,42 +2480,189 @@ vtkActor* vtkF3DRenderer::PickModelActor(int x, int y, double hitPosition[3], do
     return nullptr;
   }
 
-  vtkNew<vtkCellPicker> picker;
-  picker->PickFromListOn();
+  constexpr double exactTolerance = 1e-5;
+  constexpr double edgeTolerance = 0.001;
+  constexpr double marginFactor = 4.0;
 
-  std::vector<vtkActor*> candidates;
-  auto addCandidate = [&](vtkActor* actor)
+  // Conservative ray / expanded-AABB pre-filter before picker/locator setup.
+  // The pick ray and world-space margins come from VTK's own display-to-world
+  // transform. Any non-finite, degenerate or uncertain projection state
+  // disables culling and keeps every candidate.
+  bool cullEnabled = false;
+  double rayOrigin[3] = { 0.0, 0.0, 0.0 };
+  double rayDir[3] = { 0.0, 0.0, 0.0 };
+  double rayDirLength = 0.0;
+  double exactMargin = 0.0;
+  double edgeMargin = 0.0;
+
   {
-    if (!actor || !actor->GetVisibility() || !actor->GetPickable() ||
-      actor->GetProperty()->GetOpacity() <= 0.0 || !this->HasViewProp(actor))
+    vtkRenderWindow* window = this->GetRenderWindow();
+    vtkCamera* camera = this->GetActiveCamera();
+    const int* windowSize = window ? window->GetSize() : nullptr;
+    const double* viewport = this->GetViewport();
+    bool valid = window && camera && windowSize && windowSize[0] > 0 && windowSize[1] > 0 &&
+      viewport && viewport[2] > viewport[0] && viewport[3] > viewport[1];
+    for (int i = 0; valid && i < 4; ++i)
     {
-      return;
+      valid = std::isfinite(viewport[i]);
     }
-    if (std::find(candidates.begin(), candidates.end(), actor) != candidates.end())
+    if (valid)
     {
-      return;
-    }
-    candidates.push_back(actor);
-    picker->AddPickList(actor);
-
-    if (auto* mapper = vtkPolyDataMapper::SafeDownCast(actor->GetMapper()))
-    {
-      if (vtkDataSet* data = mapper->GetInput())
+      auto finiteVec = [](const vtkVector3d& v)
       {
-        if (data->GetNumberOfCells() > 64)
+        return std::isfinite(v.GetX()) && std::isfinite(v.GetY()) && std::isfinite(v.GetZ());
+      };
+      const double winW = static_cast<double>(windowSize[0]);
+      const double winH = static_cast<double>(windowSize[1]);
+      const vtkVector3d nearPick = this->DisplayToWorld(vtkVector3d(x, y, 0.0));
+      const vtkVector3d farPick = this->DisplayToWorld(vtkVector3d(x, y, 1.0));
+      const vtkVector3d nearMin = this->DisplayToWorld(vtkVector3d(0.0, 0.0, 0.0));
+      const vtkVector3d nearMax = this->DisplayToWorld(vtkVector3d(winW, winH, 0.0));
+      const vtkVector3d farMin = this->DisplayToWorld(vtkVector3d(0.0, 0.0, 1.0));
+      const vtkVector3d farMax = this->DisplayToWorld(vtkVector3d(winW, winH, 1.0));
+      valid = finiteVec(nearPick) && finiteVec(farPick) && finiteVec(nearMin) &&
+        finiteVec(nearMax) && finiteVec(farMin) && finiteVec(farMax);
+      if (valid)
+      {
+        rayOrigin[0] = nearPick.GetX();
+        rayOrigin[1] = nearPick.GetY();
+        rayOrigin[2] = nearPick.GetZ();
+        rayDir[0] = farPick.GetX() - nearPick.GetX();
+        rayDir[1] = farPick.GetY() - nearPick.GetY();
+        rayDir[2] = farPick.GetZ() - nearPick.GetZ();
+        rayDirLength = std::hypot(rayDir[0], rayDir[1], rayDir[2]);
+        const double nearDiag = std::hypot(nearMax.GetX() - nearMin.GetX(),
+          nearMax.GetY() - nearMin.GetY(), nearMax.GetZ() - nearMin.GetZ());
+        const double farDiag = std::hypot(farMax.GetX() - farMin.GetX(),
+          farMax.GetY() - farMin.GetY(), farMax.GetZ() - farMin.GetZ());
+        const double worldDiag = std::max(nearDiag, farDiag);
+        // Each pass uses a conservative margin for its own tolerance.
+        exactMargin = marginFactor * exactTolerance * worldDiag;
+        edgeMargin = marginFactor * edgeTolerance * worldDiag;
+        valid = std::isfinite(rayDirLength) && rayDirLength > 1e-12 &&
+          std::isfinite(exactMargin) && exactMargin > 0.0 && std::isfinite(edgeMargin) &&
+          edgeMargin > 0.0;
+      }
+    }
+    cullEnabled = valid;
+  }
+
+  // Anomalous affine or extremely non-uniform transforms keep the actor.
+  auto transformIsUncertain = [](vtkActor* actor) -> bool
+  {
+    vtkMatrix4x4* m = actor->GetMatrix();
+    if (!m)
+    {
+      return true;
+    }
+    for (int r = 0; r < 4; ++r)
+    {
+      for (int c = 0; c < 4; ++c)
+      {
+        if (!std::isfinite(m->Element[r][c]))
         {
-          auto it = this->PickLocators.find(data);
-          if (it == this->PickLocators.end())
-          {
-            vtkNew<vtkStaticCellLocator> loc;
-            loc->SetDataSet(data);
-            loc->BuildLocator();
-            it = this->PickLocators.emplace(data, loc).first;
-          }
-          picker->AddLocator(it->second);
+          return true;
         }
       }
     }
+    if (std::abs(m->Element[3][0]) > 1e-12 || std::abs(m->Element[3][1]) > 1e-12 ||
+      std::abs(m->Element[3][2]) > 1e-12 || std::abs(m->Element[3][3] - 1.0) > 1e-12)
+    {
+      return true;
+    }
+    double minScale = std::numeric_limits<double>::infinity();
+    double maxScale = 0.0;
+    for (int c = 0; c < 3; ++c)
+    {
+      const double scale = std::hypot(m->Element[0][c], m->Element[1][c], m->Element[2][c]);
+      minScale = std::min(minScale, scale);
+      maxScale = std::max(maxScale, scale);
+    }
+    return !(minScale > 1e-12 && maxScale <= 1e3 * minScale);
+  };
+
+  // Returns false only when the pick ray certainly misses the actor's world
+  // bounds expanded by the given margin. Doubtful cases return true.
+  auto actorMayBePicked = [&](vtkActor* actor, double margin) -> bool
+  {
+    if (transformIsUncertain(actor))
+    {
+      return true;
+    }
+    double bounds[6];
+    actor->GetBounds(bounds);
+    for (double b : bounds)
+    {
+      if (!std::isfinite(b))
+      {
+        return true;
+      }
+    }
+    if (bounds[0] > bounds[1] || bounds[2] > bounds[3] || bounds[4] > bounds[5])
+    {
+      return true;
+    }
+
+    double tMin = -std::numeric_limits<double>::infinity();
+    double tMax = std::numeric_limits<double>::infinity();
+    for (int axis = 0; axis < 3; ++axis)
+    {
+      const double slabMin = bounds[2 * axis] - margin;
+      const double slabMax = bounds[2 * axis + 1] + margin;
+      if (std::abs(rayDir[axis]) <= 1e-12 * rayDirLength)
+      {
+        if (rayOrigin[axis] < slabMin || rayOrigin[axis] > slabMax)
+        {
+          return false;
+        }
+        continue;
+      }
+      double t1 = (slabMin - rayOrigin[axis]) / rayDir[axis];
+      double t2 = (slabMax - rayOrigin[axis]) / rayDir[axis];
+      if (t1 > t2)
+      {
+        std::swap(t1, t2);
+      }
+      tMin = std::max(tMin, t1);
+      tMax = std::min(tMax, t2);
+      if (tMin > tMax)
+      {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  struct PickCandidate
+  {
+    vtkActor* Actor;
+    bool InExact;
+  };
+  std::vector<PickCandidate> candidates;
+  size_t exactCount = 0;
+  std::unordered_set<vtkActor*> seenActors;
+  auto addCandidate = [&](vtkActor* actor)
+  {
+    if (!actor || !actor->GetVisibility() || !actor->GetPickable() ||
+      actor->GetProperty()->GetOpacity() <= 0.0)
+    {
+      return;
+    }
+    if (!seenActors.insert(actor).second)
+    {
+      return;
+    }
+    if (cullEnabled && !actorMayBePicked(actor, edgeMargin))
+    {
+      return;
+    }
+    if (!this->HasViewProp(actor))
+    {
+      return;
+    }
+    const bool inExact = !cullEnabled || actorMayBePicked(actor, exactMargin);
+    candidates.push_back({ actor, inExact });
+    exactCount += inExact ? 1 : 0;
   };
 
   for (const auto& item : this->Importer->GetColoringActorsAndMappers())
@@ -2538,13 +2688,59 @@ vtkActor* vtkF3DRenderer::PickModelActor(int x, int y, double hitPosition[3], do
     return nullptr;
   }
 
-  // Pass 1: exact ray-triangle intersection (zero bounding-box/fat-triangle slop)
-  picker->SetTolerance(1e-5);
-  bool hit = picker->Pick(x, y, 0, this) != 0 && picker->GetActor() != nullptr;
+  auto buildPicker = [&](vtkCellPicker* target, bool exactOnly)
+  {
+    target->PickFromListOn();
+    std::unordered_set<vtkDataSet*> addedLocatorData;
+    for (const auto& candidate : candidates)
+    {
+      if (exactOnly && !candidate.InExact)
+      {
+        continue;
+      }
+      target->AddPickList(candidate.Actor);
+      if (auto* mapper = vtkPolyDataMapper::SafeDownCast(candidate.Actor->GetMapper()))
+      {
+        if (vtkDataSet* data = mapper->GetInput())
+        {
+          if (data->GetNumberOfCells() > 64)
+          {
+            auto it = this->PickLocators.find(data);
+            if (it == this->PickLocators.end())
+            {
+              vtkNew<vtkStaticCellLocator> loc;
+              loc->SetDataSet(data);
+              loc->BuildLocator();
+              it = this->PickLocators.emplace(data, loc).first;
+            }
+            if (addedLocatorData.insert(data).second)
+            {
+              target->AddLocator(it->second);
+            }
+          }
+        }
+      }
+    }
+  };
+
+  vtkSmartPointer<vtkCellPicker> picker = vtkSmartPointer<vtkCellPicker>::New();
+  bool hit = false;
+  if (exactCount > 0)
+  {
+    // Pass 1: exact ray-triangle intersection with the narrower candidate set.
+    buildPicker(picker, true);
+    picker->SetTolerance(exactTolerance);
+    hit = picker->Pick(x, y, 0, this) != 0 && picker->GetActor() != nullptr;
+  }
   if (!hit)
   {
     // Pass 2: tiny ~2px fallback only when exact ray misses (helps click thin edges)
-    picker->SetTolerance(0.001);
+    if (exactCount != candidates.size())
+    {
+      picker = vtkSmartPointer<vtkCellPicker>::New();
+      buildPicker(picker, false);
+    }
+    picker->SetTolerance(edgeTolerance);
     hit = picker->Pick(x, y, 0, this) != 0 && picker->GetActor() != nullptr;
   }
   if (!hit)

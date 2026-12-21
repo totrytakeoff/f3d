@@ -4103,17 +4103,11 @@ void F3DStarter::AddCommands()
           throw std::runtime_error("bom_export_dialog: 导出失败");
         }
       }
-      catch (const f3d::interactor::command_runtime_exception& ex)
-      {
-        f3d::log::error("物料清单导出失败：", ex.what());
-        activeInteractor.triggerNotification("物料清单导出失败", ex.what(), 6.0);
-        throw;
-      }
       catch (const std::exception& ex)
       {
         f3d::log::error("物料清单导出失败：", ex.what());
         activeInteractor.triggerNotification("物料清单导出失败", ex.what(), 6.0);
-        throw f3d::interactor::command_runtime_exception(ex.what());
+        throw;
       }
     },
     f3d::interactor::command_documentation_t{ "bom_export_dialog tree|flat",

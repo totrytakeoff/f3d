@@ -6,7 +6,7 @@
 
 从已运行的窗口打开或重载 SW 文件时，源码开发版会在后台转换，窗口内显示阶段和取消按钮。Linux 真实总装测试覆盖旋转旧模型、Esc 和鼠标取消、重新加载与会话保存。自动化测试见 `scripts/test_sw_async.py`，详细范围见[验收记录](agent_context/tasks/task001/review.md)。此前的 Windows 测试包未包含这一改动。
 
-命令行或系统直接打开 SW 文件时，启动脚本把原始 CAD 路径交给查看器，窗口先出现并走同一套异步转换流程。`--convert-only`、离线输出、`--no-render`、状态文件、命令脚本、交互回放、版本/帮助和参数错误保留同步确定性路径。Linux 本机构建通过。用真实零件验证了取消后按 F5 重试和 Ctrl+O 再开，两种方式的相机位置和原始路径一致。详见[启动验收记录](agent_context/tasks/task002/review.md)。Windows 交互验收另行记录。
+命令行或系统直接打开 SW 文件时，启动脚本把原始 CAD 路径交给查看器，窗口先出现并走同一套异步转换流程。`--convert-only`、离线输出、`--no-render`、状态文件、命令脚本、交互回放、版本/帮助和参数错误保留同步确定性路径。Linux 本机构建通过。用真实零件验证了取消后按 F5 重试和 Ctrl+O 再开，两种方式的相机位置和原始路径一致。详见[启动验收记录](agent_context/tasks/task002/review.md)。[Windows 4.0.1-7-win2](https://github.com/totrytakeoff/f3d/actions/runs/50760432237) 构建通过，已完成 [Wine 交互及脚本验收](agent_context/tasks/task002/windows.md)。原生 Windows 桌面待测。
 
 ## 应用内打开 SolidWorks（2026-12-21）
 

@@ -681,7 +681,10 @@ def read_occurrences(source, *, recovered=None):
                         cached_trees[child_source] = read_cached_tree(child_source)
                     children = cached_trees[child_source]
                 if children:
-                    yield Occurrence(name, transform, children)
+                    yield Occurrence(
+                        name, transform, children,
+                        filename=windows_path.name, configuration=configuration,
+                    )
                 else:
                     recovered.pop(child_path, None)
             elif kind == "PART":
@@ -697,6 +700,200 @@ def read_occurrences(source, *, recovered=None):
     if not result:
         return read_cached_tree(root_file)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Structured assembly bill of materials (sw.bom.json)
+# ---------------------------------------------------------------------------
+
+BOM_SCHEMA = 1
+
+_BOM_STATUS_RANK = {
+    "ok": 0,
+    "material_unknown": 1,
+    "geometry_missing": 2,
+    "identity_unverified": 3,
+    "reference_missing": 4,
+    "ambiguous_reference": 5,
+}
+
+
+def _bom_density(material):
+    if not isinstance(material, dict):
+        return None
+    physical = material.get("physical")
+    if not isinstance(physical, dict):
+        return None
+    for key, entry in physical.items():
+        if not isinstance(key, str) or not (
+                key.upper() == "DENS" or key.casefold() == "density"):
+            continue
+        value = entry.get("value") if isinstance(entry, dict) else entry
+        number = None
+        if isinstance(value, bool):
+            number = None
+        elif isinstance(value, (int, float)):
+            number = float(value)
+        elif isinstance(value, str):
+            try:
+                number = float(value.strip())
+            except ValueError:
+                number = None
+        if number is not None and math.isfinite(number) and number > 0:
+            return number
+    return None
+
+
+def _bom_material(catalog, path, configuration):
+    """Read an already extracted appearance record without touching catalog.issues."""
+    if catalog is None:
+        return None, None
+    records = getattr(catalog, "records", None)
+    if not isinstance(records, dict):
+        return None, None
+    record = records.get((str(path), configuration.casefold()))
+    if not isinstance(record, dict):
+        return None, None
+    material = record.get("material")
+    if not isinstance(material, dict):
+        return None, None
+    name = material.get("name")
+    if not isinstance(name, str) or not name.strip():
+        name = None
+    return name, _bom_density(material)
+
+
+def build_bom(source_name, occurrences, leaf_mesh_key, part_files, catalog=None):
+    """Build schema 1 BOM data from the parsed occurrence tree.
+
+    Uses only existing parsed occurrences, matched part file lists, extracted
+    geometry path keys and appearance records. It never scans files or extracts
+    material metadata again, and writes no absolute paths.
+    """
+    leaf_mesh_key = {} if leaf_mesh_key is None else leaf_mesh_key
+    part_files = {} if part_files is None else part_files
+    rows = []
+    flat = {}
+
+    def classify(node, path):
+        has_geometry = path in leaf_mesh_key
+        # Cached subassembly meshes lose the verified filename/configuration
+        # binding. Empty references have no identity either; both stay isolated.
+        if node.cache_source is not None or not node.filename:
+            return "identity_unverified", None, None, None, has_geometry
+        candidates = part_files.get(node.filename.casefold(), [])
+        if len(candidates) > 1:
+            return "ambiguous_reference", None, None, None, has_geometry
+        if not candidates:
+            identity = ("missing", node.filename.casefold(), node.configuration.casefold())
+            return "reference_missing", identity, None, None, has_geometry
+        candidate = Path(candidates[0])
+        identity = ("part", candidate.name.casefold(), node.configuration.casefold())
+        material, density = _bom_material(catalog, candidate, node.configuration)
+        if not has_geometry:
+            status = "geometry_missing"
+        elif material is None:
+            status = "material_unknown"
+        else:
+            status = "ok"
+        return status, identity, material, density, has_geometry
+
+    def visit(nodes, depth, prefix=""):
+        for node in nodes:
+            path = f"{prefix}{node.name}"
+            if node.children:
+                rows.append({
+                    "depth": depth,
+                    "name": node.name,
+                    "path": path,
+                    "filename": node.filename,
+                    "configuration": node.configuration,
+                    "kind": "assembly",
+                    "quantity": 1,
+                    "missing_geometry": 0,
+                    "material": None,
+                    "density": None,
+                    "status": "ok",
+                })
+                visit(node.children, depth + 1, path + "/")
+                continue
+            status, identity, material, density, has_geometry = classify(node, path)
+            missing = 0 if has_geometry else 1
+            rows.append({
+                "depth": depth,
+                "name": node.name,
+                "path": path,
+                "filename": node.filename,
+                "configuration": node.configuration,
+                "kind": "part",
+                "quantity": 1,
+                "missing_geometry": missing,
+                "material": material,
+                "density": density,
+                "status": status,
+            })
+            key = identity if identity is not None else ("instance", len(rows))
+            if key not in flat:
+                isolated = identity is None
+                flat[key] = {
+                    "name": node.name if isolated else "",
+                    "path": path if isolated else "",
+                    "filename": node.filename,
+                    "configuration": node.configuration,
+                    "kind": "part",
+                    "quantity": 0,
+                    "missing_geometry": 0,
+                    "material": None,
+                    "density": None,
+                    "status": status,
+                }
+            group = flat[key]
+            group["quantity"] += 1
+            group["missing_geometry"] += missing
+            if group["material"] is None and material is not None:
+                group["material"] = material
+            if group["density"] is None and density is not None:
+                group["density"] = density
+            if _BOM_STATUS_RANK[status] > _BOM_STATUS_RANK[group["status"]]:
+                group["status"] = status
+
+    visit(occurrences, 0)
+    return {
+        "schema": BOM_SCHEMA,
+        "source": source_name,
+        "rows": rows,
+        "flat": list(flat.values()),
+    }
+
+
+def write_bom(target, data):
+    target = Path(target)
+    pending = None
+    try:
+        text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", delete=False, dir=target.parent,
+            prefix=target.name + ".", suffix=".tmp",
+        ) as handle:
+            pending = Path(handle.name)
+            handle.write(text)
+        os.replace(pending, target)
+        pending = None
+    except BaseException:
+        if pending is not None:
+            try:
+                pending.unlink()
+            except OSError:
+                pass
+        raise
+
+
+def emit_assembly_bom(source, target, occurrences, leaf_mesh_key, part_files, catalog=None):
+    try:
+        data = build_bom(source.name, occurrences, leaf_mesh_key, part_files, catalog)
+        write_bom(Path(target).with_suffix(".bom.json"), data)
+    except Exception as error:
+        sys.stderr.write(f"sw_convert：BOM 生成失败：{error}\n")
 
 
 def named_leaves(occurrences, prefix=""):
@@ -1373,6 +1570,8 @@ def _convert_assembly(source, target, mode, use_appearance, tess_bin, progress):
         import sw_appearance
         sw_appearance.write_report(catalog, Path(target).with_suffix(".appearance.json"))
         sw_appearance.write_materials_tsv(catalog, Path(target).with_suffix(".materials.tsv"))
+
+    emit_assembly_bom(source, target, occurrences, leaf_mesh_key, part_files, catalog)
 
     mesh_instances = instance_count - brep_count
     sys.stderr.write(

@@ -2088,12 +2088,18 @@ int F3DStarter::Start(int argc, char** argv)
         {
           if (!command.empty())
           {
-            // XXX: No need to catch interactor::command_runtime_exception
-            // as neither libf3d nor F3D has command that can trigger it
-            if (!interactor.triggerCommand(command))
+            try
             {
-              f3d::log::error("Error in command script, stopping script execution");
-              break;
+              if (!interactor.triggerCommand(command))
+              {
+                f3d::log::error("Error in command script, stopping script execution");
+                break;
+              }
+            }
+            catch (const f3d::interactor::command_runtime_exception& ex)
+            {
+              f3d::log::error("Error in command script: ", ex.what());
+              return EXIT_FAILURE;
             }
           }
         }

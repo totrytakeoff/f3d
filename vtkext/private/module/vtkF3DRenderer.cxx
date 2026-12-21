@@ -4119,6 +4119,7 @@ void vtkF3DRenderer::ResetInteractionCaches()
   this->Clip.BoundsValid = false;
   this->PartMaterialsLoaded = false;
   this->PartMaterialMetadata.clear();
+  this->ResetBillOfMaterials();
 }
 
 
@@ -4482,6 +4483,7 @@ void vtkF3DRenderer::CreateCacheDirectory()
 //----------------------------------------------------------------------------
 void vtkF3DRenderer::SetImporter(vtkF3DMetaImporter* importer)
 {
+  this->ResetBillOfMaterials();
   this->Importer = importer;
 }
 

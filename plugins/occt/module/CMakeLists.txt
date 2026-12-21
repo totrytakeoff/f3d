@@ -15,9 +15,13 @@ vtk_module_include(f3d::vtkextOCCT
     $<BUILD_INTERFACE:${OpenCASCADE_INCLUDE_DIR}>)
 
 set(_occt_link_libs "${OpenCASCADE_LIBRARIES}")
+if(OpenCASCADE_Draw_LIBRARIES)
+  # Exclude Draw: libTKDraw registers Tcl_Exit(0) in Draw_Interpretor's destructor, masking error exit codes
+  list(REMOVE_ITEM _occt_link_libs ${OpenCASCADE_Draw_LIBRARIES})
+endif()
 if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
   # Static linking of recursively dependent libs is very complex with OCCT, this simplify it
-  set(_occt_link_libs "$<LINK_GROUP:RESCAN,${OpenCASCADE_LIBRARIES}>")
+  set(_occt_link_libs "$<LINK_GROUP:RESCAN,${_occt_link_libs}>")
 endif()
 
 vtk_module_link(f3d::vtkextOCCT PRIVATE "${_occt_link_libs}")

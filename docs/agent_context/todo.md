@@ -19,3 +19,4 @@ updated_by: planner
 - [x] task012b 实体转换工具变化时更新 SW 缓存
 - [x] task013 在常用测量中支持解析圆心吸附
 - [x] task014 从 SW 装配实例生成分层和汇总物料清单
+- [x] task015 在查看器读取物料清单并导出 CSV

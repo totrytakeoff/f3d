@@ -11,6 +11,7 @@
 #ifndef vtkF3DRenderer_h
 #define vtkF3DRenderer_h
 
+#include "F3DBillOfMaterials.h"
 #include "F3DMeasurementTools.h"
 
 #include "F3DStyle.h"
@@ -253,6 +254,12 @@ public:
   void SetExplodeFactor(double factor, int mode, bool bySubAssembly);
   void ResetExplode();
   void ResetInteractionCaches();
+
+  // Read-only bill of materials, lazily loaded from the sibling .bom.json
+  // Returns the cached BOM document, valid until the BOM cache is reset, or
+  // nullptr on failure with a readable error.
+  const F3DBillOfMaterials::Document* GetBillOfMaterials(std::string& error) const;
+  bool ExportBillOfMaterialsCsv(bool flat, const fs::path& csvPath, std::string& error) const;
 
   /**
    * Measurement mode: two clicks on the model surface display the distance between them.
@@ -1061,6 +1068,12 @@ private:
   mutable bool PartMaterialsLoaded = false;
   mutable std::map<std::string, SourceMaterialMeta> PartMaterialMetadata;
   void EnsurePartMaterialsLoaded() const;
+  mutable bool BOMLoaded = false;
+  mutable bool BOMValid = false;
+  mutable F3DBillOfMaterials::Document BOMDocument;
+  mutable std::string BOMError;
+  void ResetBillOfMaterials() const;
+  void EnsureBillOfMaterialsLoaded() const;
 
   struct MeasurementInternals;
   std::shared_ptr<MeasurementInternals> Measurement;

@@ -1097,6 +1097,41 @@ interactor& interactor_impl::initCommands()
     command_documentation_t{ "measure_snap_center on|off",
       "snap picks near analytic circle edges to their circle centers" });
   this->addCommand(
+    "bom_export",
+    [this, measurementRenderer](const std::vector<std::string>& args)
+    {
+      constexpr const char* usage = "bom_export: tree|flat <file.csv>";
+      if (args.size() != 2)
+      {
+        throw std::invalid_argument(usage);
+      }
+      bool flat = false;
+      if (args[0] == "tree")
+      {
+        flat = false;
+      }
+      else if (args[0] == "flat")
+      {
+        flat = true;
+      }
+      else
+      {
+        throw std::invalid_argument(usage);
+      }
+      auto* ren = measurementRenderer();
+      if (!ren)
+      {
+        throw std::runtime_error("bom_export: 没有可用的视图");
+      }
+      std::string error;
+      if (!ren->ExportBillOfMaterialsCsv(flat, F3DBillOfMaterials::PathFromUtf8(args[1]), error))
+      {
+        throw std::runtime_error(error.empty() ? "bom_export: 导出失败" : "bom_export: " + error);
+      }
+    },
+    command_documentation_t{
+      "bom_export tree|flat <file.csv>", "export bill of materials as CSV" });
+  this->addCommand(
     "measure_units",
     [this, measurementRenderer, check_args](const std::vector<std::string>& args)
     {

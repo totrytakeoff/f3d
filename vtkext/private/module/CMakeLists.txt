@@ -73,6 +73,7 @@ foreach(file IN LISTS shader_files)
 endforeach()
 
 set(classes
+  F3DBillOfMaterials
   F3DMeasurementTools
   F3DLog
   F3DColoringInfoHandler
@@ -106,7 +107,7 @@ set(classes
   vtkF3DTAAPass
   )
 
-list(APPEND sources vtkF3DRendererMeasurement.cxx)
+list(APPEND sources vtkF3DRendererMeasurement.cxx vtkF3DRendererBOM.cxx)
 
 if (F3D_MODULE_UI)
   set(classes ${classes} vtkF3DImguiActor vtkF3DImguiConsole vtkF3DImguiObserver F3DStyle)

@@ -932,8 +932,8 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
   auto signature = [&]()
   {
     return std::tuple(state.Active, state.PanelVisible, state.Tool, state.SnapVertices,
-      state.ReplacePoint, state.Decimals, state.InputUnit, state.OutputUnit, state.History.size(),
-      state.Report());
+      state.SnapCenter, state.ReplacePoint, state.Decimals, state.InputUnit, state.OutputUnit,
+      state.History.size(), state.Report());
   };
   const auto before = signature();
   const auto* viewport = ImGui::GetMainViewport();
@@ -1080,6 +1080,13 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
     if (ImGui::IsItemHovered())
     {
       ImGui::SetTooltip("鼠标距命中网格单元的顶点不超过 10 像素时吸附");
+    }
+    ImGui::SameLine();
+    ImGui::Checkbox("吸附解析圆心", &state.SnapCenter);
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip(
+        "靠近可见完整圆边点选时取解析圆心；仅两点距离、三点夹角、三点定圆和点到面第一个取点");
     }
     ImGui::EndDisabled();
     const char* units = "未知／模型单位\0mm\0cm\0m\0in\0";

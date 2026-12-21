@@ -21,6 +21,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 from xml.etree import ElementTree
 
 from opensw_vendor.display_mesh import TABLE_SIGNATURE, iter_tables, read_table
@@ -1123,7 +1124,7 @@ class GltfBuilder:
             "scenes": [{"nodes": list(root_nodes)}],
             "nodes": self.nodes,
             "meshes": self.meshes,
-            "buffers": [{"uri": bin_path.name, "byteLength": len(self.blob)}],
+            "buffers": [{"uri": quote(bin_path.name), "byteLength": len(self.blob)}],
             "bufferViews": self.views,
             "accessors": self.accessors,
         }

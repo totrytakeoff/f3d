@@ -28,8 +28,10 @@
 #include VTK_NLOHMANN_JSON(json.hpp)
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -138,6 +140,71 @@ Vec ProjectMeasurementPoint(vtkF3DRenderer* ren, const Vec& p)
   const double* d = ren->GetDisplayPoint();
   return { d[0], d[1], d[2] };
 }
+// World-space length of a pixel span at the depth of a world point,
+// or a negative value when the projection cannot be evaluated.
+double WorldLengthAtPixel(vtkF3DRenderer* ren, const Vec& point, double pixels)
+{
+  const Vec display = ProjectMeasurementPoint(ren, point);
+  ren->SetDisplayPoint(display[0] + pixels, display[1], display[2]);
+  ren->DisplayToWorld();
+  double world[4];
+  ren->GetWorldPoint(world);
+  if (!(world[3] > 1e-7))
+  {
+    return -1;
+  }
+  const Vec other{ world[0] / world[3], world[1] / world[3], world[2] / world[3] };
+  if (!std::isfinite(other[0]) || !std::isfinite(other[1]) || !std::isfinite(other[2]))
+  {
+    return -1;
+  }
+  return Norm(Sub(other, point));
+}
+Circle SelectRing(vtkF3DRenderer* ren, const std::vector<Circle>& rings, const Vec& hit, int x,
+  int y, bool snapOnly = false)
+{
+  double best = std::numeric_limits<double>::infinity();
+  Circle selected;
+  // A hidden circle can project onto a nearer surface; limit how far the
+  // actual hit can be from the rim in 3D while snapping.
+  const double maxWorldDistance =
+    snapOnly ? WorldLengthAtPixel(ren, hit, 14) : std::numeric_limits<double>::infinity();
+  for (const Circle& circle : rings)
+  {
+    // Cached rings may include mesh-fitted circles from other measurement tools.
+    if (snapOnly && !circle.Analytic)
+    {
+      continue;
+    }
+    Vec u = Sub(hit, circle.Center);
+    u = Sub(u, Mul(circle.Normal, Dot(u, circle.Normal)));
+    if (Norm(u) <= 0)
+    {
+      continue;
+    }
+    const Vec rim = Add(circle.Center, Mul(u, circle.Radius / Norm(u)));
+    const Vec display = ProjectMeasurementPoint(ren, rim);
+    const double distance =
+      (display[0] - x) * (display[0] - x) + (display[1] - y) * (display[1] - y);
+    const double worldDistance = Norm(Sub(hit, rim));
+    // Avoid replacing a CAD edge with the slightly closer fit of that same edge.
+    if (selected.Analytic && !circle.Analytic &&
+      Norm(Sub(selected.Center, circle.Center)) <= selected.Radius * 1e-5 &&
+      std::abs(selected.Radius - circle.Radius) <= selected.Radius * 1e-5 &&
+      std::abs(Dot(selected.Normal, circle.Normal)) > 0.999999)
+    {
+      continue;
+    }
+    if (display[2] >= 0 && display[2] <= 1 && distance <= 14 * 14 &&
+      (!snapOnly || (maxWorldDistance >= 0 && worldDistance <= maxWorldDistance)) &&
+      worldDistance < best)
+    {
+      best = worldDistance;
+      selected = circle;
+    }
+  }
+  return selected;
+}
 std::string ActorName(vtkF3DMetaImporter* importer, vtkActor* actor)
 {
   vtkActor* original = actor;
@@ -195,7 +262,8 @@ struct vtkF3DRenderer::MeasurementInternals
     vtkMTimeType DataTime = 0;
     std::array<double, 16> Matrix{};
     std::shared_ptr<Mesh> Surface;
-    bool RingsBuilt = false;
+    bool AnalyticRingsBuilt = false;
+    bool MeshRingsBuilt = false;
     std::vector<Circle> Rings;
   };
   std::map<vtkActor*, Geometry> Geometries;
@@ -260,34 +328,39 @@ struct vtkF3DRenderer::MeasurementInternals
     return &cached;
   }
 
-  void FindRings(vtkActor* actor, Geometry& geometry)
+  void FindRings(vtkActor* actor, Geometry& geometry, bool analyticOnly = false)
   {
-    if (geometry.RingsBuilt)
+    if (!geometry.AnalyticRingsBuilt)
     {
-      return;
-    }
-    geometry.RingsBuilt = true;
-    if (auto* cad = vtkDoubleArray::SafeDownCast(
-          geometry.Data->GetFieldData()->GetArray("F3DOCCTCircles"));
+      geometry.AnalyticRingsBuilt = true;
+      if (auto* cad =
+            vtkDoubleArray::SafeDownCast(geometry.Data->GetFieldData()->GetArray("F3DOCCTCircles"));
         cad && cad->GetNumberOfComponents() == 9)
-    {
-      for (vtkIdType i = 0; i < cad->GetNumberOfTuples(); ++i)
       {
-        double points[9];
-        cad->GetTypedTuple(i, points);
-        const Vec center = TransformMeasurementPoint(actor, points);
-        const Vec u = Sub(TransformMeasurementPoint(actor, points + 3), center);
-        const Vec v = Sub(TransformMeasurementPoint(actor, points + 6), center);
-        const double radius = Norm(u);
-        const Vec normal = Cross(u, v);
-        // A non-uniform transform can turn a circle into an ellipse.
-        if (radius > 0 && std::abs(Norm(v) - radius) <= 1e-9 * radius &&
-          std::abs(Dot(u, v)) <= 1e-9 * radius * radius && Norm(normal) > 0)
+        for (vtkIdType i = 0; i < cad->GetNumberOfTuples(); ++i)
         {
-          geometry.Rings.push_back({ center, Mul(normal, 1 / Norm(normal)), radius, 0, true, true });
+          double points[9];
+          cad->GetTypedTuple(i, points);
+          const Vec center = TransformMeasurementPoint(actor, points);
+          const Vec u = Sub(TransformMeasurementPoint(actor, points + 3), center);
+          const Vec v = Sub(TransformMeasurementPoint(actor, points + 6), center);
+          const double radius = Norm(u);
+          const Vec normal = Cross(u, v);
+          // A non-uniform transform can turn a circle into an ellipse.
+          if (radius > 0 && std::abs(Norm(v) - radius) <= 1e-9 * radius &&
+            std::abs(Dot(u, v)) <= 1e-9 * radius * radius && Norm(normal) > 0)
+          {
+            geometry.Rings.push_back(
+              { center, Mul(normal, 1 / Norm(normal)), radius, 0, true, true });
+          }
         }
       }
     }
+    if (analyticOnly || geometry.MeshRingsBuilt)
+    {
+      return;
+    }
+    geometry.MeshRingsBuilt = true;
     vtkNew<vtkCleanPolyData> clean;
     clean->SetInputData(geometry.Data);
     clean->ToleranceIsAbsoluteOn();
@@ -509,35 +582,7 @@ bool vtkF3DRenderer::PickMeasurement(int x, int y)
       return false;
     }
     this->Measurement->FindRings(actor, *geometry);
-    double best = std::numeric_limits<double>::infinity();
-    Circle selected;
-    for (const Circle& circle : geometry->Rings)
-    {
-      Vec u = Sub(sample.Position, circle.Center);
-      u = Sub(u, Mul(circle.Normal, Dot(u, circle.Normal)));
-      if (Norm(u) <= 0)
-      {
-        continue;
-      }
-      const Vec rim = Add(circle.Center, Mul(u, circle.Radius / Norm(u)));
-      const Vec display = ProjectMeasurementPoint(this, rim);
-      const double distance =
-        (display[0] - x) * (display[0] - x) + (display[1] - y) * (display[1] - y);
-      const double worldDistance = Norm(Sub(sample.Position, rim));
-      // Avoid replacing a CAD edge with the slightly closer fit of that same edge.
-      if (selected.Analytic && !circle.Analytic &&
-        Norm(Sub(selected.Center, circle.Center)) <= selected.Radius * 1e-5 &&
-        std::abs(selected.Radius - circle.Radius) <= selected.Radius * 1e-5 &&
-        std::abs(Dot(selected.Normal, circle.Normal)) > 0.999999)
-      {
-        continue;
-      }
-      if (display[2] >= 0 && display[2] <= 1 && distance <= 14 * 14 && worldDistance < best)
-      {
-        best = worldDistance;
-        selected = circle;
-      }
-    }
+    const Circle selected = SelectRing(this, geometry->Rings, sample.Position, x, y);
     if (!selected.Valid)
     {
       state.Value.Message = "此处未识别到闭合圆边，请靠近圆边点选或使用三点定圆";
@@ -561,7 +606,26 @@ bool vtkF3DRenderer::PickMeasurement(int x, int y)
   }
   const bool snapForPointToPlane = state.Tool == Mode::PointToPlane &&
     (state.ReplacePoint == 0 || (state.ReplacePoint < 0 && state.Points.size() != 1));
-  if (state.SnapVertices &&
+  bool centerSnapped = false;
+  if (state.SnapCenter &&
+    (state.Tool == Mode::Distance || state.Tool == Mode::Angle || state.Tool == Mode::Circle ||
+      snapForPointToPlane))
+  {
+    if (auto* geometry = this->Measurement->GetGeometry(actor, false))
+    {
+      this->Measurement->FindRings(actor, *geometry, true);
+      const Circle circle = SelectRing(this, geometry->Rings, sample.Position, x, y, true);
+      if (circle.Valid && circle.Analytic)
+      {
+        sample.Position = circle.Center;
+        sample.Normal = circle.Normal;
+        sample.Kind = "解析圆心";
+        sample.FittedRing = circle;
+        centerSnapped = true;
+      }
+    }
+  }
+  if (!centerSnapped && state.SnapVertices &&
     (state.Tool == Mode::Distance || state.Tool == Mode::Angle || state.Tool == Mode::Circle ||
       snapForPointToPlane) &&
     cell)

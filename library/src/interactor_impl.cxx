@@ -1080,6 +1080,23 @@ interactor& interactor_impl::initCommands()
     command_documentation_t{
       "measure_mode distance|angle|circle|rim|planes|gap", "select measurement tool" });
   this->addCommand(
+    "measure_snap_center",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 1, "measure_snap_center");
+      if (args[0] != "on" && args[0] != "off")
+      {
+        throw std::invalid_argument("measure_snap_center: on|off");
+      }
+      if (auto* ren = measurementRenderer())
+      {
+        ren->GetMeasurement().SnapCenter = args[0] == "on";
+      }
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "measure_snap_center on|off",
+      "snap picks near analytic circle edges to their circle centers" });
+  this->addCommand(
     "measure_units",
     [this, measurementRenderer, check_args](const std::vector<std::string>& args)
     {

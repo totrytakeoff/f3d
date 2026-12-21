@@ -413,7 +413,47 @@ const char* Session::GeometrySource() const
   {
     return "OCCT 解析圆边与网格拟合";
   }
-  return Value.Valid && Value.Ring.Analytic ? "OCCT 解析圆边" : "显示网格";
+  if (Tool == Mode::Rim || Tool == Mode::HoleCenterDistance)
+  {
+    return Value.Valid && Value.Ring.Analytic ? "OCCT 解析圆边" : "显示网格";
+  }
+  bool analytic = false, mesh = false, specified = false;
+  for (const Sample& p : Points)
+  {
+    if (p.Kind == "解析圆心")
+    {
+      analytic = true;
+    }
+    else if (p.Kind == "指定坐标" || p.Kind == "指定坐标／法向")
+    {
+      specified = true;
+    }
+    else if (p.Kind == "表面" || p.Kind == "网格顶点")
+    {
+      mesh = true;
+    }
+  }
+  if (!analytic && !mesh && !specified)
+  {
+    return "显示网格";
+  }
+  if (analytic && !mesh && !specified)
+  {
+    return "OCCT 解析圆心";
+  }
+  if (analytic && mesh)
+  {
+    return specified ? "OCCT 解析圆心、显示网格与指定坐标" : "OCCT 解析圆心与显示网格";
+  }
+  if (analytic)
+  {
+    return "OCCT 解析圆心与指定坐标";
+  }
+  if (mesh && specified)
+  {
+    return "显示网格与指定坐标";
+  }
+  return specified ? "指定坐标" : "显示网格";
 }
 
 std::string Session::Report() const

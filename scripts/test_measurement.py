@@ -4,13 +4,14 @@
 import argparse
 import json
 import shutil
+import struct
 from pathlib import Path
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_sw_conversion import (
-    PAIR_STEP, export_step_gltf, find_tess_binary, make_fixture)
+    PAIR_STEP, GltfBuilder, export_step_gltf, find_tess_binary, make_fixture)
 
 
 def main():
@@ -71,6 +72,13 @@ def main():
                           "measure_pick 300 400", "measure_pick 500 400"],
                          ["中心距：24.000 mm", "P2: 24.000, 0.000, 4.000 [解析圆心]",
                           "几何来源：OCCT 解析圆边"])
+    cases["cad-snap-distance"] = (["measure_mode distance", "measure_snap_center on",
+                                   "measure_units mm", "measure_pick 300 400",
+                                   "measure_pick 500 400"],
+                                  ["距离：24.000 mm",
+                                   "P1: 0.000, 0.000, 4.000 [解析圆心]",
+                                   "P2: 24.000, 0.000, 4.000 [解析圆心]",
+                                   "几何来源：OCCT 解析圆心；"])
     default_camera = ("--camera-index=0", "--resolution=1600,1000")
     cad_camera = ("--resolution=800,800", "--camera-position=12,0,104",
                   "--camera-focal-point=12,0,4", "--camera-view-up=0,1,0",
@@ -103,6 +111,18 @@ def main():
             camera = cad_camera
         run_case(name, model, commands, expected, camera)
 
+    chinese_dir = output / "中文目录"
+    chinese_dir.mkdir(parents=True, exist_ok=True)
+    chinese_step = chinese_dir / "孔对.step"
+    shutil.copyfile(fixture.with_name("pair.step"), chinese_step)
+    run_case("cad-snap-chinese-step", chinese_step,
+             ["measure_mode distance", "measure_snap_center on", "measure_units mm",
+              "measure_pick 300 400", "measure_pick 500 400"],
+             ["距离：24.000 mm", "P1: 0.000, 0.000, 4.000 [解析圆心]",
+              "P2: 24.000, 0.000, 4.000 [解析圆心]",
+              "几何来源：OCCT 解析圆心；"],
+             cad_camera, forbidden=["显示网格"])
+
     # SolidWorks-converted B-Rep glTF: analytic OCCT circles attached per primitive.
     tess_bin = find_tess_binary()
     if tess_bin is None:
@@ -127,6 +147,92 @@ def main():
                  ["中心距：24.000 mm", "P1: 0.000, 4.000, 0.000 [解析圆心]",
                   "P2: 24.000, 4.000, 0.000 [解析圆心]", *analytic],
                  sw_camera, forbidden=no_analytic)
+        run_case("cad-gltf-snap-distance", cad_pair,
+                 ["measure_mode distance", "measure_snap_center on",
+                  "measure_pick 300 400", "measure_pick 500 400"],
+                 ["距离：24.000 mm", "P1: 0.000, 4.000, 0.000 [解析圆心]",
+                  "P2: 24.000, 4.000, 0.000 [解析圆心]",
+                  "几何来源：OCCT 解析圆心；", "输入单位：mm"],
+                 sw_camera, forbidden=no_analytic)
+        run_case("cad-gltf-snap-undo", cad_pair,
+                 ["measure_mode distance", "measure_snap_center on",
+                  "measure_pick 300 400", "measure_pick 500 400",
+                  "measure_undo", "measure_pick 500 400"],
+                 ["距离：24.000 mm", "P1: 0.000, 4.000, 0.000 [解析圆心]",
+                  "P2: 24.000, 4.000, 0.000 [解析圆心]",
+                  "几何来源：OCCT 解析圆心；"],
+                 sw_camera, forbidden=no_analytic)
+        run_case("cad-gltf-snap-off", cad_pair,
+                 ["measure_mode distance", "measure_snap_center off",
+                  "measure_pick 300 400", "measure_pick 500 400"],
+                 ["几何来源：显示网格；"], sw_camera,
+                 forbidden=["解析圆心", "OCCT"])
+        run_case("cad-gltf-snap-mixed", cad_pair,
+                 ["measure_mode distance", "measure_snap_center on",
+                  "measure_pick 300 400", "measure_pick 333 400"],
+                 ["P1: 0.000, 4.000, 0.000 [解析圆心]",
+                  "几何来源：OCCT 解析圆心与显示网格；"],
+                 sw_camera, forbidden=["几何来源：OCCT 解析圆心；"])
+        run_case("cad-gltf-snap-point-plane-second", cad_pair,
+                 ["measure_mode point_plane", "measure_snap_center on",
+                  "measure_pick 300 400", "measure_pick 500 400"],
+                 ["垂直距离：0.000 mm", "P1: 0.000, 4.000, 0.000 [解析圆心]",
+                  "几何来源：OCCT 解析圆心与显示网格；"],
+                 sw_camera, forbidden=["几何来源：OCCT 解析圆心；"])
+        run_case("cad-gltf-snap-planes-boundary", cad_pair,
+                 ["measure_mode planes", "measure_snap_center on",
+                  "measure_pick 300 400", "measure_pick 500 400"],
+                 ["夹角：0.000 °", "几何来源：显示网格；"],
+                 sw_camera, forbidden=["解析圆心", "OCCT"])
+
+        # Chinese output path for the converted analytic-circle glTF.
+        cn_dir = cad_dir.parent / "中文目录"
+        cn_gltf = cn_dir / "圆环.gltf"
+        export_step_gltf(PAIR_STEP, cn_gltf, tess_bin)
+        run_case("cad-gltf-snap-chinese-path", cn_gltf,
+                 ["measure_mode distance", "measure_snap_center on",
+                  "measure_pick 300 400", "measure_pick 500 400"],
+                 ["距离：24.000 mm", "P1: 0.000, 4.000, 0.000 [解析圆心]",
+                  "P2: 24.000, 4.000, 0.000 [解析圆心]",
+                  "几何来源：OCCT 解析圆心；", "输入单位：mm"],
+                 sw_camera, forbidden=no_analytic)
+
+        # An opaque rectangle in the same primitive 36 mm in front of the
+        # analytic circles covers them in projection. Clicking the rectangle
+        # must not snap to the hidden circle centers behind it.
+        occluded_source = json.loads(cad_pair.read_text(encoding="utf-8"))
+        source_blob = cad_pair.with_suffix(".bin").read_bytes()
+
+        def read_accessor(accessor_index):
+            accessor = occluded_source["accessors"][accessor_index]
+            view = occluded_source["bufferViews"][accessor["bufferView"]]
+            offset = view.get("byteOffset", 0)
+            data = source_blob[offset:offset + view["byteLength"]]
+            code = "f" if accessor["componentType"] == 5126 else "I"
+            return list(struct.unpack(
+                f"<{len(data) // struct.calcsize(code)}{code}", data))
+
+        source_primitive = occluded_source["meshes"][0]["primitives"][0]
+        positions = read_accessor(source_primitive["attributes"]["POSITION"])
+        indices = read_accessor(source_primitive["indices"])
+        occluded_circles = source_primitive.get("extras", {}).get("f3dOcctCirclesV1", [])
+        base = len(positions) // 3
+        positions += [
+            -10.0, 40.0, -10.0, 34.0, 40.0, -10.0,
+            34.0, 40.0, 10.0, -10.0, 40.0, 10.0,
+        ]
+        indices += [base, base + 2, base + 1, base, base + 3, base + 2]
+        occluded_builder = GltfBuilder()
+        occluded_mesh = occluded_builder.add_mesh(
+            [(positions, indices, None, occluded_circles)])
+        occluded_root = occluded_builder.add_node("occluded", mesh_id=occluded_mesh)
+        occluded_path = cad_dir / "occluded.gltf"
+        occluded_builder.write(occluded_path, [occluded_root])
+        run_case("cad-gltf-snap-occluded", occluded_path,
+                 ["measure_mode distance", "measure_snap_center on",
+                  "measure_pick 300 400", "measure_pick 500 400"],
+                 ["[表面]", "40.000", "几何来源：显示网格；", "输入单位：mm"],
+                 sw_camera, forbidden=["解析圆心", "OCCT"])
 
         # Two nodes share one mesh; the second instance is translated by 48 mm in X.
         document = json.loads(cad_pair.read_text(encoding="utf-8"))
@@ -149,6 +255,61 @@ def main():
                   "measure_pick 500 400"],
                  ["中心距：24.000 mm", "P2: 72.000, 4.000, 0.000 [解析圆心]", *analytic],
                  instance_camera, forbidden=no_analytic)
+        run_case("cad-gltf-instance-snap-distance", instance_path,
+                 ["measure_mode distance", "measure_snap_center on",
+                  "measure_pick 300 400", "measure_pick 500 400"],
+                 ["距离：24.000 mm", "P1: 48.000, 4.000, 0.000 [解析圆心]",
+                  "P2: 72.000, 4.000, 0.000 [解析圆心]",
+                  "几何来源：OCCT 解析圆心；"],
+                 instance_camera, forbidden=no_analytic)
+
+        # Three visible analytic circles for angle and circumcircle picking.
+        angle_doc = json.loads(cad_pair.read_text(encoding="utf-8"))
+        angle_doc["nodes"] = [
+            {"name": "pair horizontal", "mesh": 0, "translation": [48, 0, 0]},
+            {"name": "pair vertical", "mesh": 0, "translation": [48, 0, -12]},
+        ]
+        angle_doc["scenes"][0]["nodes"] = [0, 1]
+        angle_path = cad_dir / "angle.gltf"
+        angle_path.write_text(json.dumps(angle_doc), encoding="utf-8")
+        angle_camera = ("--resolution=800,800", "--camera-position=60,104,0",
+                        "--camera-focal-point=60,4,0", "--camera-view-up=0,0,-1",
+                        "--camera-view-angle=30", "--camera-orthographic=false")
+        run_case("cad-gltf-snap-angle", angle_path,
+                 ["measure_mode angle", "measure_snap_center on",
+                  "measure_pick 500 400", "measure_pick 300 400",
+                  "measure_pick 300 579"],
+                 ["夹角：90.000 °", "P2: 48.000, 4.000, 0.000 [解析圆心]",
+                  "P3: 48.000, 4.000, -12.000 [解析圆心]",
+                  "几何来源：OCCT 解析圆心；"],
+                 angle_camera, forbidden=["显示网格"])
+        run_case("cad-gltf-snap-circle", angle_path,
+                 ["measure_mode circle", "measure_snap_center on",
+                  "measure_pick 300 400", "measure_pick 500 400",
+                  "measure_pick 300 579"],
+                 ["直径：26.833 mm", "圆心：60.000, 4.000, -6.000 mm",
+                  "几何来源：OCCT 解析圆心；"],
+                 angle_camera, forbidden=["显示网格"])
+
+        # Two parallel top faces 6 mm apart; the first point is an analytic center.
+        pp_doc = json.loads(cad_pair.read_text(encoding="utf-8"))
+        pp_doc["nodes"] = [
+            {"name": "pair base", "mesh": 0},
+            {"name": "pair raised", "mesh": 0, "translation": [0, 6, 30]},
+        ]
+        pp_doc["scenes"][0]["nodes"] = [0, 1]
+        pp_path = cad_dir / "point-plane.gltf"
+        pp_path.write_text(json.dumps(pp_doc), encoding="utf-8")
+        pp_camera = ("--resolution=800,800", "--camera-position=12,150,15",
+                     "--camera-focal-point=12,7,15", "--camera-view-up=0,0,-1",
+                     "--camera-view-angle=30", "--camera-orthographic=false")
+        run_case("cad-gltf-snap-point-plane", pp_path,
+                 ["measure_mode point_plane", "measure_snap_center on",
+                  "measure_pick 333 553", "measure_pick 352 240"],
+                 ["垂直距离：6.000 mm", "测量点：0.000, 4.000, 0.000 mm",
+                  "P1: 0.000, 4.000, 0.000 [解析圆心]",
+                  "几何来源：OCCT 解析圆心与显示网格；"],
+                 pp_camera, forbidden=["几何来源：OCCT 解析圆心；"])
 
         # Ordinary generator: same geometry/value, but mesh fitting only.
         plain = json.loads(cad_pair.read_text(encoding="utf-8"))
@@ -173,6 +334,11 @@ def main():
                  ["中心距：24.000 mm", "P2: 24.000, 4.000, ", "[圆孔圆心]",
                   "几何来源：显示网格；", "输入单位：mm"],
                  sw_camera, forbidden=["OCCT", "解析圆心"])
+        run_case("cad-gltf-snap-missing-extras", missing_path,
+                 ["measure_mode distance", "measure_snap_center on",
+                  "measure_pick 300 400", "measure_pick 500 400"],
+                 ["几何来源：显示网格；"], sw_camera,
+                 forbidden=["OCCT", "解析圆心"])
 
         # One malformed primitive extras must degrade without affecting the shared mesh.
         bad = json.loads(cad_pair.read_text(encoding="utf-8"))

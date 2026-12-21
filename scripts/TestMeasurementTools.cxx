@@ -135,6 +135,34 @@ int main()
   auto reverse = Mesh(bs).DistanceTo(Mesh(as));
   Near(reverse.Distance, brute, "surface distance symmetric");
   Near(Norm(Sub(accelerated.A, accelerated.B)), brute, "reported nearest endpoints match distance");
+  {
+    Session snap;
+    Check(!snap.SnapCenter, "analytic center snap defaults off");
+    snap.SetMode(Mode::Distance);
+    const Circle ring{ { 0, 0, 4 }, { 0, 0, 1 }, 5, 0, true, true };
+    const Circle ring2{ { 24, 0, 4 }, { 0, 0, 1 }, 5, 0, true, true };
+    snap.AddPoint({ ring.Center, ring.Normal, "Hole A", "解析圆心", ring });
+    snap.AddPoint({ ring2.Center, ring2.Normal, "Hole B", "解析圆心", ring2 });
+    Near(snap.Value.Length, 24, "snap centers distance");
+    Check(std::string(snap.GeometrySource()) == "OCCT 解析圆心", "all analytic centers source");
+    Check(snap.Report().find("[解析圆心]") != std::string::npos, "report marks analytic center");
+    snap.ReplacePoint = 1;
+    snap.AddPoint({ { 12, 0, 4 }, { 0, 0, 1 }, "Face", "表面", {} });
+    Check(std::string(snap.GeometrySource()) == "OCCT 解析圆心与显示网格",
+      "mixed analytic center and mesh source");
+    Session script;
+    script.SetMode(Mode::Distance);
+    script.AddPoint(Point(0, 0, 0));
+    script.AddPoint(Point(3, 4, 0));
+    Check(std::string(script.GeometrySource()) != "OCCT 解析圆心",
+      "specified coordinates are not analytic");
+    Session scriptExplicit;
+    scriptExplicit.SetMode(Mode::Distance);
+    scriptExplicit.AddPoint({ { 0, 0, 0 }, {}, "脚本", "指定坐标", {} });
+    scriptExplicit.AddPoint({ { 3, 4, 0 }, {}, "脚本", "指定坐标", {} });
+    Check(
+      std::string(scriptExplicit.GeometrySource()) == "指定坐标", "specified coordinate source");
+  }
   if (failures)
   {
     return EXIT_FAILURE;

@@ -90,6 +90,7 @@ struct Session
   bool Active = false;
   bool PanelVisible = false;
   bool SnapVertices = true;
+  bool SnapCenter = false;
   int ReplacePoint = -1;
   int Decimals = 3;
   Unit InputUnit = Unit::Unknown;

@@ -2,11 +2,11 @@
   "workflow_id": "f3d-20261221",
   "project": "f3d-clip",
   "context_dir": "docs/agent_context",
-  "current_task": "task019",
-  "current_stage": "review",
-  "status": "approved",
-  "iteration": 2,
-  "last_decision": "APPROVED",
-  "next_agent": "planner",
-  "updated_at": "2026-12-21T19:28:17.735201+08:00"
+  "current_task": "task020",
+  "current_stage": "coding",
+  "status": "blocked",
+  "iteration": 0,
+  "last_decision": "BLOCKED",
+  "next_agent": "coder",
+  "updated_at": "2026-12-21T19:34:52.549778+08:00"
 }

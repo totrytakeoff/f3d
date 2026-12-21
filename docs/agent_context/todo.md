@@ -24,3 +24,4 @@ updated_by: planner
 - [x] task017 闭合三角网格的质量与惯性估算核心
 - [x] task018 在零件属性按需估算体积、质量与惯量
 - [x] task019 直接 STEP 的 OCCT 曲面间距
+- [ ] task020 两件 STEP 实体的干涉体积检查

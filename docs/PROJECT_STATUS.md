@@ -4,6 +4,14 @@
 
 ## 当前 Windows 测试包与源码差异
 
+[下载 Windows 4.0.1-7-win5](https://github.com/totrytakeoff/f3d/actions/runs/50790123855/artifacts/17433034376) · [构建记录](https://github.com/totrytakeoff/f3d/actions/runs/50790123855) · 独立打包分支提交 `b268799`。内层 ZIP 的 SHA-256 为 `b48476e6c85fcf2d8c5fdd7d9af313b6d2cc2efa5e68baa47cbdb82f7564d5f5`，本地留档在 `dist/windows-50790123855/`。
+
+- [初次编译](https://github.com/totrytakeoff/f3d/actions/runs/50789050511)遇到 MSVC LNK2019。清单保存回调改为原样重抛异常，避免应用直接链接库内未导出的异常构造函数。修复后 Windows 2022 编译、便携包组装和工作流检查通过，已下载并核对两层 ZIP 完整性。
+- win5 包含 win4 的功能，加上可选解析圆心吸附、[物料清单](BOM.md)和[单件质量估算](MASS_PROPERTIES.md)。直接 STEP 的曲面间距在后续提交 `1fdf28a` 中实现，win5 仍按显示网格测最小表面间距。
+- 本机使用下载包在 Wine 和 Xvfb 下完成中文路径启动、Esc 取消与 F5 重试、应用内打开及重载、毫米测量、解析圆心吸附与闭合零件估算。六实例装配层级与汇总 CSV 与 Linux 逐字节相同，重复导出同名文件时退出码为 1，已有文件未修改。文件选择使用对话框测试接口，原生 Windows 桌面、文件关联和显卡兼容性待实机验证。详见[测试包验收](agent_context/tasks/task018/packaging.md)。
+
+### 旧版 win4
+
 [下载 Windows 4.0.1-7-win4](https://github.com/totrytakeoff/f3d/actions/runs/50781278122/artifacts/17428918427) · [构建记录](https://github.com/totrytakeoff/f3d/actions/runs/50781278122) · 独立打包分支提交 `6f5ecf7`。本机留档位于 `dist/windows-50781278122/`，内部 ZIP 的 SHA-256 为 `efb26df2bf248fa193325e1b6855b530844e8debacbf479441467fc2fd43a499`。
 
 - Windows 2022 编译、便携包组装、双孔 STEP 经随包工具转换和无渲染加载均通过。win4 包含应用内打开、后台取消和重试、装配加速、放大视图筛选、SW 毫米识别及实体转换的圆边直径与两孔中心距。更新实体转换程序会刷新相关缓存。
@@ -162,3 +170,12 @@ Linux 开发版在大场景明显放大时按相机视锥排除画面外的静�
 
 - 点击「清单」浏览层级和汇总，可搜名称、文件、配置、材料，按当前视图导出完整 CSV。见[清单说明](BOM.md)。真实装配含 1,278 行，其中子装配 50 行，零件 1,228 件，按文件及配置等信息汇总得 272 组。缺少外部引用 72 件，因有内嵌网格仍能显示。另有 330 件材料未知。见[转换记录](agent_context/tasks/task014/review.md)及[窗口验收](agent_context/tasks/task016/review.md)。
 - [网格估算核心](agent_context/tasks/task017/review.md)仅支持单个连通闭合壳。真实装配 272 个唯一网格中 43 个通过，缺口、非流形边、退化三角形、多壳都会导致拒绝。即使通过也未检测自交。单个 OLE 样件的网格体积约为 2663.70 mm³，OCCT 读取对应 STEP 得 2663.86 mm³。此差异仅适用于该样件。
+
+## 开发分支的选中属性与曲面间距（2026-12-21）
+
+- `30bf4b7` 接入[零件属性](MASS_PROPERTIES.md)，切换模型时清空原选择、隔离与显隐撤销历史。可直接打开 SW，在「属性」里点击估算。未知单位、未闭合、非流形、多壳、爆炸状态等会给出原因。填写均匀密度后才提供质量与惯量。验证了两个相同网格的实例质心相差 72 mm，切换选择后密度和结果都已清空。见[属性验收](agent_context/tasks/task018/review.md)。
+- `1fdf28a` 对直接打开的 STEP 实例优先使用 OCCT 曲面测量最小间距。按 D，选择「最小表面距离」，依次点两个对象。斜向平移的双圆柱样件，原网格结果 5.095 mm，OCCT 曲面结果 5.000 mm，与单独运行 OCCT `distmini` 一致。嵌套盒子表面距离 5 mm。接触和交叠的表面距离都可能是零，无法由此判断实体相交体积。SW 转换 glTF 仍使用网格距离。见[最小间距验收](agent_context/tasks/task019/review.md)。
+
+## Linux 本地测试包
+
+Arch x86_64 本地包 `dist/linux-b268799/f3d-clip-4.0.1-6.8-x86_64.pkg.tar.zst` 来自 `b268799`，SHA-256 为 `e30ca4dbaff7c55baf010bc46dbe6011903ea14f90773f0d5550661b8cf12fac`。版本后缀 6.8 仅用于区分本次测试包。解包并在独立挂载环境下验证了真实 SLDPRT 估算、解析圆心吸附、六实例装配层级与汇总 CSV。解包后另通过 8 组清单回归及 11 组属性回归。未安装到主机，也未更新公开发行版。这个测试包不含后续的直接 STEP 曲面间距。

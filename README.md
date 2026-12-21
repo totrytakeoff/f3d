@@ -4,9 +4,9 @@
 
 提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、任意方向剖面工具和距离、孔径、夹角和表面间距测量。SolidWorks 输入已内置原生 OpenSW 转换器（模式 A 显示网格直读 / 模式 B OpenSW+OCCT B-Rep 三角化），无需安装 FreeCAD。开发版对 OCCT 读取的完整圆边支持解析直径和中心距。直接打开 STEP 后可测两个对象的 OCCT 曲面最小间距，缺少解析形体或计算失败时回退到显示网格。详见测量报告的几何来源。精确建模与配合编辑仍在 CAD 中完成。
 
-开发分支优化了大装配转换内存占用，增加转换进度显示和两种旧版 OLE 单实体零件的读取支持，适用范围和测试结果见 [项目现状](docs/PROJECT_STATUS.md)。这些改动尚未包含在下方发布包中。[Windows 4.0.1-7-win4 便携测试包](https://github.com/totrytakeoff/f3d/actions/runs/50781278122/artifacts/17428918427) 支持窗口内打开 SW、后台转换、取消重试及实体圆边测量。另见[构建记录](https://github.com/totrytakeoff/f3d/actions/runs/50781278122)。
+开发分支优化了大装配转换内存占用，增加转换进度显示和两种旧版 OLE 单实体零件的读取支持，适用范围和测试结果见 [项目现状](docs/PROJECT_STATUS.md)。这些改动尚未包含在下方发布包中。[Windows 4.0.1-7-win5 便携测试包](https://github.com/totrytakeoff/f3d/actions/runs/50790123855/artifacts/17433034376) 支持窗口内打开 SW、后台转换、取消重试、解析圆心吸附、物料清单及选中零件的质量估算。另见[构建记录](https://github.com/totrytakeoff/f3d/actions/runs/50790123855)。
 
-开发版可点击「清单」查看、筛选并导出 SolidWorks [装配物料清单](docs/BOM.md)。选中单件后点击「属性」，可以[估算闭合显示网格的体积、质心、质量和惯量](docs/MASS_PROPERTIES.md)。质量和惯量需要手填均匀密度。这两项均不包含在 win4 中。
+开发版可点击「清单」查看、筛选并导出 SolidWorks [装配物料清单](docs/BOM.md)。选中单件后点击「属性」，可以[估算闭合显示网格的体积、质心、质量和惯量](docs/MASS_PROPERTIES.md)。质量和惯量需要手填均匀密度。这两项已包含在 win5 中。后续开发版的 STEP 曲面间距尚未打入 win5。
 
 ## 下载
 

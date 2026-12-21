@@ -163,6 +163,19 @@ int main()
     Check(
       std::string(scriptExplicit.GeometrySource()) == "指定坐标", "specified coordinate source");
   }
+  {
+    Session surface;
+    surface.SetMode(Mode::Gap);
+    surface.Value.Valid = surface.Value.HasLength = true;
+    surface.Value.Length = 5;
+    surface.Value.OCCTSurface = true;
+    Check(std::string(surface.GeometrySource()) == "OCCT 曲面", "OCCT surface source label");
+    surface.NewMeasurement();
+    Check(!surface.Value.Valid && !surface.Value.OCCTSurface, "new measurement clears source");
+    surface.Restore(0);
+    Check(surface.Value.OCCTSurface && surface.Value.Length == 5, "restore keeps surface source");
+    Check(std::string(surface.GeometrySource()) == "OCCT 曲面", "restored surface source label");
+  }
   if (failures)
   {
     return EXIT_FAILURE;

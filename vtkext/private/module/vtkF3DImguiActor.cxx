@@ -1187,7 +1187,7 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
     }
     else if (state.Tool == Mode::Gap)
     {
-      ImGui::TextWrapped("点选两个对象，计算完整网格表面（含被遮挡三角面）的最小距离");
+      ImGui::TextWrapped("点选两个对象，测量完整表面的最小距离。优先使用 OCCT 曲面，缺少曲面时使用显示网格。");
     }
     if (state.ReplacePoint >= 0)
     {

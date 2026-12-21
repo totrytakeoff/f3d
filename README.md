@@ -2,7 +2,7 @@
 
 项目名称待定，正式工作目录为 `/home/myself/workspace/f3d`。目前基于 F3D 4.0.1 开发，命令和软件包暂沿用 `f3d-clip`，当前包修订为 `4.0.1-6`。
 
-提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、任意方向剖面工具和距离、孔径、夹角和表面间距测量。SolidWorks 输入已内置原生 OpenSW 转换器（模式 A 显示网格直读 / 模式 B OpenSW+OCCT B-Rep 三角化），无需安装 FreeCAD。开发版对 OCCT 读取的完整圆边支持解析直径和中心距，其他测量使用显示网格。精确建模与配合编辑仍在 CAD 中完成。
+提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、任意方向剖面工具和距离、孔径、夹角和表面间距测量。SolidWorks 输入已内置原生 OpenSW 转换器（模式 A 显示网格直读 / 模式 B OpenSW+OCCT B-Rep 三角化），无需安装 FreeCAD。开发版对 OCCT 读取的完整圆边支持解析直径和中心距。直接打开 STEP 后可测两个对象的 OCCT 曲面最小间距，缺少解析形体或计算失败时回退到显示网格。详见测量报告的几何来源。精确建模与配合编辑仍在 CAD 中完成。
 
 开发分支优化了大装配转换内存占用，增加转换进度显示和两种旧版 OLE 单实体零件的读取支持，适用范围和测试结果见 [项目现状](docs/PROJECT_STATUS.md)。这些改动尚未包含在下方发布包中。[Windows 4.0.1-7-win4 便携测试包](https://github.com/totrytakeoff/f3d/actions/runs/50781278122/artifacts/17428918427) 支持窗口内打开 SW、后台转换、取消重试及实体圆边测量。另见[构建记录](https://github.com/totrytakeoff/f3d/actions/runs/50781278122)。
 

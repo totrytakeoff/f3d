@@ -1,6 +1,7 @@
 #include "vtkF3DOCCTReader.h"
 
 #include "F3DOCCTShapeConverter.h"
+#include "F3DOCCTShapeDistance.h"
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -21,6 +22,7 @@
 #include <Storage_StreamTypeMismatchError.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Edge.hxx>
+#include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
 
 #if F3D_PLUGIN_OCCT_XCAF
@@ -70,6 +72,11 @@
 #include <vector>
 
 vtkCxxSetSmartPointerMacro(vtkF3DOCCTReader, Stream, vtkResourceStream);
+
+namespace
+{
+constexpr double IdentityPlacement[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+}
 
 class vtkF3DOCCTReader::vtkInternals
 {
@@ -247,7 +254,9 @@ public:
   {
     if (this->ShapeTool->IsSimpleShape(label) && this->ShapeTool->IsTopLevel(label))
     {
-      vtkPolyData* polydata = this->ShapeMap[this->GetHash(label)];
+      const auto entry = this->ShapeMap.find(this->GetHash(label));
+      vtkPolyData* polydata =
+        entry != this->ShapeMap.end() ? entry->second.PolyData.GetPointer() : nullptr;
       if (polydata && polydata->GetNumberOfCells() > 0)
       {
         vtkNew<vtkTransformFilter> transfoFilter;
@@ -256,10 +265,16 @@ public:
         transfoFilter->SetTransform(transfo);
         transfoFilter->SetInputData(polydata);
         transfoFilter->Update();
+        vtkPolyData* placedOutput = vtkPolyData::SafeDownCast(transfoFilter->GetOutput());
+        if (!placedOutput)
+        {
+          return;
+        }
 
         // Field data is shared by vtkTransformFilter. Give each instance its own placed circles.
-        if (auto* source = vtkDoubleArray::SafeDownCast(
-              polydata->GetFieldData()->GetArray("F3DOCCTCircles")))
+        if (auto* source =
+              vtkDoubleArray::SafeDownCast(polydata->GetFieldData()->GetArray("F3DOCCTCircles"));
+          source && source->GetNumberOfComponents() == 9)
         {
           vtkNew<vtkDoubleArray> placed;
           placed->DeepCopy(source);
@@ -273,11 +288,21 @@ public:
             }
             placed->SetTypedTuple(i, transformed);
           }
-          transfoFilter->GetOutput()->GetFieldData()->AddArray(placed);
+          placedOutput->GetFieldData()->AddArray(placed);
         }
 
+        double placement[16];
+        for (int r = 0; r < 4; ++r)
+        {
+          for (int c = 0; c < 4; ++c)
+          {
+            placement[4 * r + c] = position->GetElement(r, c);
+          }
+        }
+        F3DOCCTShapeDistance::AttachShape(placedOutput, entry->second.Shape, placement);
+
         const vtkIdType blockId = mb->GetNumberOfBlocks();
-        mb->SetBlock(blockId, transfoFilter->GetOutput());
+        mb->SetBlock(blockId, placedOutput);
 
         vtkInformation* info = mb->GetMetaData(blockId);
         info->Set(vtkMultiBlockDataSet::NAME(), this->GetName(label));
@@ -385,7 +410,12 @@ public:
     }
   }
 
-  std::unordered_map<int, vtkSmartPointer<vtkPolyData>> ShapeMap;
+  struct ShapeEntry
+  {
+    vtkSmartPointer<vtkPolyData> PolyData;
+    TopoDS_Shape Shape;
+  };
+  std::unordered_map<int, ShapeEntry> ShapeMap;
   Handle(XCAFDoc_ShapeTool) ShapeTool;
 #endif
 
@@ -577,6 +607,7 @@ int vtkF3DOCCTReader::RequestData(
 #endif
       if (polydata && polydata->GetNumberOfCells() > 0)
       {
+        F3DOCCTShapeDistance::AttachShape(polydata, shape, IdentityPlacement);
         output->SetBlock(1, polydata);
       }
       return 1;
@@ -654,8 +685,9 @@ int vtkF3DOCCTReader::RequestData(
     TopoDS_Shape shape;
     this->Internals->ShapeTool->GetShape(label, shape);
 
-    this->Internals->ShapeMap[this->Internals->GetHash(label)] =
-      this->Internals->CreateShape(shape, label);
+    this->Internals->ShapeMap[this->Internals->GetHash(label)] = {
+      this->Internals->CreateShape(shape, label), shape
+    };
 
     double progress = 0.5 + (static_cast<double>(iLabel) / topLevelShapes.Length()) / 2;
     this->InvokeEvent(vtkCommand::ProgressEvent, &progress);
@@ -718,6 +750,7 @@ int vtkF3DOCCTReader::RequestData(
 
       if (polydata && polydata->GetNumberOfCells() > 0)
       {
+        F3DOCCTShapeDistance::AttachShape(polydata, shape, IdentityPlacement);
         output->SetBlock(iShape, polydata);
       }
     }

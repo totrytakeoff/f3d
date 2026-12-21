@@ -60,6 +60,7 @@ struct Result
   Circle Ring2;
   Vec A{};
   Vec B{};
+  bool OCCTSurface = false;
   std::string Message;
 };
 

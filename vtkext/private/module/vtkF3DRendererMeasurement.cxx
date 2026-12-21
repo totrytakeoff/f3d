@@ -1,12 +1,14 @@
 #include "vtkF3DRenderer.h"
 
 #include "F3DLocalization.h"
+#include "F3DOCCTDistanceProtocol.h"
 #include "vtkF3DMetaImporter.h"
 
 #include <vtkActorCollection.h>
 #include <vtkCell.h>
 #include <vtkCellPicker.h>
 #include <vtkCleanPolyData.h>
+#include <vtkCommand.h>
 #include <vtkDataAssembly.h>
 #include <vtkDoubleArray.h>
 #include <vtkFeatureEdges.h>
@@ -21,6 +23,7 @@
 #include <vtkProperty.h>
 #include <vtkStaticCellLocator.h>
 #include <vtkStripper.h>
+#include <vtkTypeUInt64Array.h>
 #include <vtkWeakPointer.h>
 #include <vtk_nlohmannjson.h>
 #include <vtksys/FStream.hxx>
@@ -246,6 +249,45 @@ std::string ActorName(vtkF3DMetaImporter* importer, vtkActor* actor)
     return info.Name;
   }
   return "几何对象";
+}
+bool FindOCCTShapeCommand(vtkPolyData* data, vtkTypeUInt64Array*& marker, vtkCommand*& command)
+{
+  marker = nullptr;
+  command = nullptr;
+  if (!data)
+  {
+    return false;
+  }
+  marker = vtkTypeUInt64Array::SafeDownCast(
+    data->GetFieldData()->GetArray(F3DOCCTDistanceProtocol::MarkerArrayName));
+  if (!marker || marker->GetNumberOfComponents() != 1 || marker->GetNumberOfTuples() != 1)
+  {
+    return false;
+  }
+  const vtkTypeUInt64 tag = marker->GetValue(0);
+  const unsigned long shortTag = static_cast<unsigned long>(tag);
+  if (static_cast<vtkTypeUInt64>(shortTag) != tag)
+  {
+    return false;
+  }
+  command = marker->GetCommand(shortTag);
+  return command && command->IsA(F3DOCCTDistanceProtocol::CommandClassName);
+}
+const char* OCCTFallbackReason(F3DOCCTDistanceProtocol::Status status)
+{
+  switch (status)
+  {
+    case F3DOCCTDistanceProtocol::Status::NoShape:
+      return "缺少 OCCT 解析形体";
+    case F3DOCCTDistanceProtocol::Status::UnsupportedData:
+      return "OCCT 曲面数据无效";
+    case F3DOCCTDistanceProtocol::Status::UnsupportedTransform:
+      return "仿射变换奇异或不支持";
+    case F3DOCCTDistanceProtocol::Status::ComputationFailed:
+      return "OCCT 曲面计算失败";
+    default:
+      return "OCCT 曲面不可用";
+  }
 }
 }
 
@@ -698,25 +740,62 @@ bool vtkF3DRenderer::PickMeasurement(int x, int y)
         state.Value.Message = "请重新点选两个对象，以重新计算恢复的结果";
         return false;
       }
-      auto* ga = this->Measurement->GetGeometry(a, true);
-      auto* gb = this->Measurement->GetGeometry(b, true);
+      auto* ga = this->Measurement->GetGeometry(a, false);
+      auto* gb = this->Measurement->GetGeometry(b, false);
       if (!ga || !gb)
       {
         state.Value.Message = "两个对象都需要包含表面几何";
         return false;
       }
-      const auto closest = ga->Surface->DistanceTo(*gb->Surface);
-      if (!closest.Valid)
+      F3DOCCTDistanceProtocol::Request request;
+      request.ActorMatrixA = ga->Matrix;
+      request.ActorMatrixB = gb->Matrix;
+      vtkTypeUInt64Array* markerA = nullptr;
+      vtkTypeUInt64Array* markerB = nullptr;
+      vtkCommand* commandA = nullptr;
+      vtkCommand* commandB = nullptr;
+      const bool hasOCCT = FindOCCTShapeCommand(ga->Data, markerA, commandA) &&
+        FindOCCTShapeCommand(gb->Data, markerB, commandB);
+      if (hasOCCT)
       {
-        state.Value.Message = "选中的对象缺少可测量的表面三角形";
-        return false;
+        request.SecondMarker = markerB;
+        commandA->Execute(markerA, F3DOCCTDistanceProtocol::CommandEventId, &request);
       }
-      state.Value.Valid = state.Value.HasLength = true;
-      state.Value.Length = closest.Distance;
-      state.Value.A = closest.A;
-      state.Value.B = closest.B;
-      state.Value.Message =
-        closest.Distance == 0 ? "两网格表面接触或相交" : "已计算两个完整网格表面的最小距离";
+      if (hasOCCT && request.Result == F3DOCCTDistanceProtocol::Status::Ok)
+      {
+        state.Value.Valid = state.Value.HasLength = true;
+        state.Value.Length = request.Distance;
+        state.Value.A = request.PointA;
+        state.Value.B = request.PointB;
+        state.Value.OCCTSurface = true;
+        state.Value.Message = request.Distance == 0
+          ? "两 OCCT 曲面接触或相交（算法容差 1e-7 模型单位）"
+          : "已计算两个完整 OCCT 曲面的最小距离（算法容差 1e-7 模型单位）";
+      }
+      else
+      {
+        ga = this->Measurement->GetGeometry(a, true);
+        gb = this->Measurement->GetGeometry(b, true);
+        if (!ga || !gb || !ga->Surface || !gb->Surface)
+        {
+          state.Value.Message = "选中的对象缺少可测量的表面三角形";
+          return false;
+        }
+        const auto closest = ga->Surface->DistanceTo(*gb->Surface);
+        if (!closest.Valid)
+        {
+          state.Value.Message = "选中的对象缺少可测量的表面三角形";
+          return false;
+        }
+        state.Value.Valid = state.Value.HasLength = true;
+        state.Value.Length = closest.Distance;
+        state.Value.A = closest.A;
+        state.Value.B = closest.B;
+        state.Value.OCCTSurface = false;
+        const char* reason = hasOCCT ? OCCTFallbackReason(request.Result) : "未附带 OCCT 曲面数据";
+        state.Value.Message = std::string("显示网格回退：") + reason + "；" +
+          (closest.Distance == 0 ? "两网格表面接触或相交" : "已计算两个完整网格表面的最小距离");
+      }
     }
   }
   else

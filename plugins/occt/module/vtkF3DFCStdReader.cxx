@@ -1,6 +1,7 @@
 #include "vtkF3DFCStdReader.h"
 
 #include "F3DOCCTShapeConverter.h"
+#include "F3DOCCTShapeDistance.h"
 #include "vtkF3DArchiveReader.h"
 
 #include <vtkByteSwap.h>
@@ -905,6 +906,9 @@ public:
       {
         continue;
       }
+
+      constexpr double identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+      F3DOCCTShapeDistance::AttachShape(polydata, placedShape, identity);
 
       output->SetPartition(index, 0, polydata);
       output->GetMetaData(index)->Set(vtkCompositeDataSet::NAME(), obj.Label);

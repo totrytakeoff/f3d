@@ -413,6 +413,10 @@ const char* Session::GeometrySource() const
   {
     return "OCCT 解析圆边与网格拟合";
   }
+  if (Tool == Mode::Gap)
+  {
+    return Value.Valid && Value.OCCTSurface ? "OCCT 曲面" : "显示网格";
+  }
   if (Tool == Mode::Rim || Tool == Mode::HoleCenterDistance)
   {
     return Value.Valid && Value.Ring.Analytic ? "OCCT 解析圆边" : "显示网格";

@@ -45,7 +45,8 @@ def main():
         "point-plane": (["measure_mode point_plane", "measure_units mm", "measure_point 0 0 7",
                          "measure_plane 2 1 0 0 0 1"], ["垂直距离：7.000 mm"]),
         "gap": (["measure_mode gap", "measure_units mm", "measure_pick 380 500",
-                 "measure_pick 720 500"], ["距离：7.000 mm", "结果点 A：", "Block A", "Block B"]),
+                 "measure_pick 720 500"], ["距离：7.000 mm", "结果点 A：", "Block A", "Block B",
+                 "几何来源：显示网格；", "显示网格回退：未附带 OCCT 曲面数据"]),
         "rim": (["measure_mode rim", "measure_units mm", "measure_pick 1059 500"],
                 ["直径：10.000 mm", "圆心：22.000, 0.000, 10.000 mm", "几何来源：显示网格"]),
         "vertex-snap": (["measure_mode distance", "measure_units mm",
@@ -83,6 +84,11 @@ def main():
     cad_camera = ("--resolution=800,800", "--camera-position=12,0,104",
                   "--camera-focal-point=12,0,4", "--camera-view-up=0,1,0",
                   "--camera-view-angle=30", "--camera-orthographic=false")
+    pair_step_text = fixture.with_name("pair.step").read_text(encoding="utf-8")
+    assert pair_step_text.count("(24.,0.,0.)") == 1
+    shifted_step = output / "pair-shifted.step"
+    shifted_step.write_text(
+        pair_step_text.replace("(24.,0.,0.)", "(24.,7.,0.)", 1), encoding="utf-8")
 
     def run_case(name, model, commands, expected, camera=default_camera, forbidden=()):
         script = output / (name + ".txt")
@@ -110,6 +116,13 @@ def main():
             model = fixture.with_name("pair.step")
             camera = cad_camera
         run_case(name, model, commands, expected, camera)
+
+    run_case("cad-gap", shifted_step,
+             ["measure_mode gap", "measure_units mm",
+              "measure_pick 300 400", "measure_pick 500 470"],
+             ["距离：5.000 mm", "结果点 A：", "结果点 B：",
+              "几何来源：OCCT 曲面；", "算法容差 1e-7 模型单位"],
+             cad_camera, forbidden=["显示网格", "5.095"])
 
     chinese_dir = output / "中文目录"
     chinese_dir.mkdir(parents=True, exist_ok=True)

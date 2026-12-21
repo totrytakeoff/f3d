@@ -7,12 +7,13 @@ vtk_module_add_module(f3d::vtkextOCCT
   NO_INSTALL
   FORCE_STATIC
   CLASSES ${classes}
-  SOURCES F3DOCCTShapeConverter.cxx
-  PRIVATE_HEADERS F3DOCCTShapeConverter.h)
+  SOURCES F3DOCCTShapeConverter.cxx F3DOCCTShapeDistance.cxx
+  PRIVATE_HEADERS F3DOCCTShapeConverter.h F3DOCCTShapeDistance.h)
 
 vtk_module_include(f3d::vtkextOCCT
   PRIVATE
-    $<BUILD_INTERFACE:${OpenCASCADE_INCLUDE_DIR}>)
+    $<BUILD_INTERFACE:${OpenCASCADE_INCLUDE_DIR}>
+    $<BUILD_INTERFACE:${F3D_SOURCE_DIR}/vtkext/private/module>)
 
 set(_occt_link_libs "${OpenCASCADE_LIBRARIES}")
 if(OpenCASCADE_Draw_LIBRARIES)

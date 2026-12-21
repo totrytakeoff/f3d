@@ -9,3 +9,4 @@ updated_by: planner
 - [x] task003 建立可复测的大装配加载、旋转和拾取基准
 - [x] task004 在拾取前排除射线不可能碰到的实例
 - [x] task005 加速 SolidWorks 显示网格转换并保留纯 Python 回退
+- [x] task006 并行准备装配显示网格与零件外观

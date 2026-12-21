@@ -214,42 +214,22 @@ class AppearanceCatalog:
             self.records[key] = extract_part(path, configuration)
         return self.records[key]
 
+    def prefetch(self, progress=None, overlap=None):
+        """Extract referenced appearances as a context manager.
+
+        With overlap enabled (the default unless SWVIEW_OVERLAP=0), workers start
+        on the calling thread before the body and results are collected in task
+        order when the body exits normally. Errors from the body close the pool
+        and propagate without running the serial appearance fallback.
+        """
+        if overlap is None:
+            overlap = os.environ.get("SWVIEW_OVERLAP", "1") != "0"
+        return _Prefetch(self, progress, overlap)
+
     def prefetch_all(self, progress=None):
         """Extract all unique referenced part appearances in parallel across CPU cores."""
-        tasks = {}
-        for node in self.by_occurrence.values():
-            if node.cache_source is not None:
-                continue
-            candidates = self.files[node.filename.casefold()]
-            if len(candidates) != 1:
-                continue
-            key = (str(candidates[0]), node.configuration.casefold())
-            if key not in self.records and key not in tasks:
-                tasks[key] = (str(candidates[0]), node.configuration)
-        if not tasks:
-            return
-        def notify():
-            if progress:
-                progress("读取零件外观", len(self.records) - start_count, len(tasks))
-
-        start_count = len(self.records)
-        notify()
-        workers = max(1, min(8, os.cpu_count() or 4, len(tasks)))
-        if workers <= 1 or len(tasks) < 8:
-            for path_str, cfg in tasks.values():
-                self.record(path_str, cfg)
-                notify()
-            return
-        print(f"sw_appearance：正在并行读取 {len(tasks)} 个零件的原始外观（{workers} 进程）…", flush=True)
-        try:
-            with ProcessPoolExecutor(max_workers=workers) as pool:
-                for key, rec in pool.map(_extract_part_worker, tasks.values(), chunksize=4):
-                    self.records[key] = rec
-                    notify()
-        except Exception:
-            for path_str, cfg in tasks.values():
-                self.record(path_str, cfg)
-                notify()
+        with self.prefetch(progress, overlap=False):
+            pass
 
     def for_object(self, obj, inherited):
         name = getattr(obj, "SolidWorksOccurrence", "")
@@ -312,6 +292,106 @@ class AppearanceCatalog:
 def _extract_part_worker(args):
     path_str, configuration = args
     return (path_str, configuration.casefold()), extract_part(path_str, configuration)
+
+
+class _Prefetch:
+    def __init__(self, catalog, progress, overlap):
+        self.catalog = catalog
+        self.progress = progress
+        self.overlap = overlap
+        self.tasks = {}
+        self.start_count = len(catalog.records)
+        self.pool = None
+        self.results = None
+        self.done = False
+
+    def notify(self):
+        if self.progress:
+            self.progress("读取零件外观", len(self.catalog.records) - self.start_count,
+                          len(self.tasks))
+
+    def _serial(self):
+        self.done = True
+        for path_str, cfg in self.tasks.values():
+            self.catalog.record(path_str, cfg)
+            self.notify()
+
+    def _close_pool(self):
+        pool, self.pool = self.pool, None
+        self.results = None
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+    def _collect(self):
+        if self.done:
+            return
+        if self.pool is None:
+            self.done = True
+            return
+        try:
+            results = iter(self.results)
+            while True:
+                try:
+                    key, record = next(results)
+                except StopIteration:
+                    break
+                except Exception:
+                    self._close_pool()
+                    self._serial()
+                    return
+                self.catalog.records[key] = record
+                self.notify()
+        except BaseException:
+            self._close_pool()
+            self.done = True
+            raise
+        self.done = True
+        self._close_pool()
+
+    def __enter__(self):
+        tasks = {}
+        for node in self.catalog.by_occurrence.values():
+            if node.cache_source is not None:
+                continue
+            candidates = self.catalog.files[node.filename.casefold()]
+            if len(candidates) != 1:
+                continue
+            key = (str(candidates[0]), node.configuration.casefold())
+            if key not in self.catalog.records and key not in tasks:
+                tasks[key] = (str(candidates[0]), node.configuration)
+        self.tasks = tasks
+        if not tasks:
+            self.done = True
+            return self
+        self.notify()
+        workers = max(1, min(8, os.cpu_count() or 4, len(tasks)))
+        if workers <= 1 or len(tasks) < 8:
+            self._serial()
+            return self
+        print(f"sw_appearance：正在并行读取 {len(tasks)} 个零件的原始外观（{workers} 进程）…", flush=True)
+        try:
+            self.pool = ProcessPoolExecutor(max_workers=workers)
+            self.results = self.pool.map(_extract_part_worker, tasks.values(), chunksize=4)
+        except Exception:
+            self._close_pool()
+            self._serial()
+            return self
+        except BaseException:
+            self._close_pool()
+            self.done = True
+            raise
+        if not self.overlap:
+            self._collect()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            if exc_type is None:
+                self._collect()
+        finally:
+            self._close_pool()
+            self.done = True
+        return False
 
 
 def write_materials_tsv(catalog, destination):

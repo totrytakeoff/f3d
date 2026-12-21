@@ -1142,7 +1142,6 @@ def _convert_assembly(source, target, mode, use_appearance, tess_bin, progress):
         import sw_appearance
         progress("索引引用文件与材料")
         catalog = sw_appearance.AppearanceCatalog(source, occurrences=occurrences)
-        catalog.prefetch_all(progress)
     part_files = catalog.files if catalog is not None else index_part_files(source.parent)
 
     # Map each leaf path -> list of (verts, indices) bodies and whether body order is B-Rep exact
@@ -1153,7 +1152,13 @@ def _convert_assembly(source, target, mode, use_appearance, tess_bin, progress):
     if mode in ("auto", "mesh"):
         # 1) Root container FaceTessellations / DisplayLists
         root_wanted = [path for path, (node, _) in leaf_list if node.cache_source is None]
-        root_map, root_meshes = extract_container_meshes(source, root_wanted, progress)
+        if catalog is not None:
+            # Start appearance workers before decoding the root display mesh and
+            # collect their results in task order once the mesh is extracted.
+            with catalog.prefetch(progress):
+                root_map, root_meshes = extract_container_meshes(source, root_wanted, progress)
+        else:
+            root_map, root_meshes = extract_container_meshes(source, root_wanted, progress)
         for path, mid in root_map.items():
             key = ("root_mesh", mid)
             shared_geometries[key] = ([root_meshes[mid]], False)
@@ -1202,6 +1207,8 @@ def _convert_assembly(source, target, mode, use_appearance, tess_bin, progress):
         if unresolved:
             progress("读取引用零件", len(unresolved), len(unresolved))
     else:
+        if catalog is not None:
+            catalog.prefetch_all(progress)
         missing_leaves = [(path, node) for path, (node, _) in leaf_list]
 
     # Mode B (or Mode A fallback for parts lacking display meshes)

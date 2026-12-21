@@ -4,8 +4,11 @@ Uses only synthetic fixtures and a temporary launcher wrapper that can delay con
 cancellation, replacement, failure, success and exit cleanup are deterministic. The viewer and
 all window operations run on a private Xvfb display owned by this test.
 """
+import json
+import math
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -48,6 +51,7 @@ def viewer_env(tmp, display, wrapper):
     env.update(
         DISPLAY=display,
         XDG_CACHE_HOME=str(tmp / "cache"),
+        XDG_CONFIG_HOME=str(tmp / "config"),
         F3D_CLIP_SWVIEW=str(wrapper),
         SW_TEST_REAL=real_swview(),
         SW_TEST_DELAY_FILE=str(tmp / "delay"),
@@ -171,18 +175,21 @@ class PrivateXvfb:
 
 
 class Session:
-    def __init__(self, tmp, display, wrapper, env_extra=None, args=()):
+    def __init__(self, tmp, display, wrapper, env_extra=None, args=(), command=None):
         self.tmp = tmp
         self.log_path = tmp / f"viewer-{time.time_ns()}.log"
         self.log_file = open(self.log_path, "w+")
         self.env = viewer_env(tmp, display, wrapper)
         if env_extra:
             self.env.update(env_extra)
-        command = [str(viewer_binary())]
-        font = Path("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc")
-        if font.is_file():
-            command.append(f"--font-file={font}")
-        command += ["--resolution=720,480", *args]
+        if command is None:
+            command = [str(viewer_binary())]
+            font = Path("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc")
+            if font.is_file():
+                command.append(f"--font-file={font}")
+            command += ["--resolution=720,480", *args]
+        else:
+            command = list(command)
         self.proc = subprocess.Popen(
             command,
             cwd=str(tmp),
@@ -231,6 +238,13 @@ class Session:
         result = self._xdotool("key", "--clearmodifiers", key)
         if result.returncode != 0:
             raise AssertionError(f"xdotool key {key} failed: {result.stderr}")
+
+    def scroll(self, clicks=3):
+        self.focus()
+        self._xdotool("mousemove", "--window", self.window, "360", "240")
+        result = self._xdotool("click", "--repeat", str(clicks), "--delay", "80", "4")
+        if result.returncode != 0:
+            raise AssertionError(f"xdotool scroll failed: {result.stderr}")
 
     def name(self):
         result = self._xdotool("getwindowname", self.window)
@@ -281,6 +295,7 @@ def make_wrapper(path):
         "echo $$ >> \"$SW_TEST_PIDS\"\n"
         "delay=$(cat \"$SW_TEST_DELAY_FILE\" 2>/dev/null || echo 0)\n"
         "echo \"SW_TEST_START:$delay:$2\" >&2\n"
+        "echo \"SW_TEST_ARGS:$1:$2\" >&2\n"
         "case \"$delay\" in\n"
         "  close:*)\n"
         "    sleep \"${delay#close:}\" >/dev/null 2>&1 &\n"
@@ -356,6 +371,56 @@ def wait_loaded(session, filename, timeout=20.0):
         timeout=timeout,
         message=f"loaded title starting with ( and containing {filename}",
     )
+
+
+def load_saved_state(statefile):
+    """Read a saved statefile, resolving relative file entries against its directory."""
+    state = json.loads(statefile.read_text(encoding="utf-8"))
+    base = statefile.parent
+
+    def resolve(value):
+        path = Path(value)
+        return (path if path.is_absolute() else base / path).resolve()
+
+    return {
+        "files": [resolve(value) for value in state["files"]],
+        "groups": [
+            (group["key"], [resolve(value) for value in group["files"]])
+            for group in state["file_groups"]["groups"]
+        ],
+        "current": state["file_groups"]["current"],
+        "camera": state["camera"],
+    }
+
+
+def save_state(session, statefile):
+    saved_before = session.log().count("Statefile saved to ")
+    statefile.unlink(missing_ok=True)
+    session.key("ctrl+shift+s")
+    session.wait_log_count("Statefile saved to ", saved_before + 1)
+    wait_for(lambda: statefile.is_file(), timeout=5, message="statefile on disk")
+    saved = re.findall(r"Statefile saved to (.+)", session.log())[-1].strip()
+    saved_path = Path(saved)
+    if not saved_path.is_absolute():
+        saved_path = Path(session.tmp) / saved_path
+    return load_saved_state(saved_path)
+
+
+def camera_from_state(state):
+    camera = state["camera"]
+    return {
+        "position": list(camera["position"]),
+        "focal_point": list(camera["focal_point"]),
+        "view_up": list(camera["view_up"]),
+        "view_angle": camera["view_angle"],
+    }
+
+
+def cameras_equal(first, second, tolerance=1e-3):
+    for key in ("position", "focal_point", "view_up"):
+        if any(abs(a - b) > tolerance for a, b in zip(first[key], second[key])):
+            return False
+    return abs(first["view_angle"] - second["view_angle"]) <= tolerance
 
 
 def test_cancel_and_reopen(tmp, display, wrapper, slow, pair):
@@ -512,12 +577,457 @@ def test_exit_after_pipes_close(tmp, display, wrapper, pair, slow):
 
 
 def reset_tmp(tmp):
-    for name in ("cache", "pids", "closed", "delay"):
+    for name in ("cache", "config", "pids", "closed", "delay", "F3D"):
         path = tmp / name
         if path.is_dir():
             shutil.rmtree(path)
         else:
             path.unlink(missing_ok=True)
+    for path in tmp.glob("state-*.json"):
+        path.unlink(missing_ok=True)
+
+
+def launcher_command(name, source, appdir, statefile):
+    viewer_args = ["--resolution=720,480", f"--statefile-filename={statefile}"]
+    if name == "swview":
+        return [str(ROOT / "bin/swview"), str(source), *viewer_args], None
+    if name == "f3d-clip":
+        return [str(ROOT / "bin/f3d-clip"), str(source), *viewer_args], None
+    if name == "payload-swview":
+        command = [str(ROOT / "payload/usr/bin/swview"), str(source), *viewer_args]
+    else:
+        command = [str(ROOT / "payload/usr/bin/f3d-clip"), str(source), *viewer_args]
+    return command, {"F3D_CLIP_APPDIR": str(appdir)}
+
+
+def make_appdir(tmp):
+    appdir = tmp / "app"
+    bindir = appdir / "usr/bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    link = bindir / "f3d"
+    if not link.exists():
+        link.symlink_to(viewer_binary())
+    return appdir
+
+
+def wait_converting(session, filename, timeout=20.0):
+    def check():
+        title = session.name()
+        return title if "正在转换" in title and filename in title else None
+
+    wait_for(check, timeout=timeout, message=f"converting window title for {filename}")
+
+
+def test_startup_launcher(tmp, display, wrapper, launcher, slow, other, appdir):
+    statefile = tmp / f"state-{launcher}.json"
+    command, env_extra = launcher_command(launcher, slow, appdir, statefile)
+    (tmp / "delay").write_text("30")
+    session = Session(tmp, display, wrapper, env_extra=env_extra, command=command)
+    try:
+        wait_converting(session, slow.name)
+        session.wait_log("SW_TEST_START:30:")
+        assert session.proc.poll() is None
+        assert sw_cache_count(tmp) == 0
+        # Conversion runs in --convert-only subprocesses, never by relaunching a viewer.
+        session.wait_log("SW_TEST_ARGS:--convert-only:")
+        session.key("Escape")
+        session.wait_log("SolidWorks conversion cancelled")
+        assert_no_children(tmp)
+        assert sw_cache_count(tmp) == 0
+        wait_for(session._find_window, message="window after cancelling startup conversion")
+        assert "正在转换" not in session.name()
+        # Retry the original CAD path in the empty window.
+        (tmp / "delay").write_text("0")
+        session.key("F5")
+        session.wait_log_count("SW_TEST_START:", 2)
+        wait_for(lambda: sw_cache_count(tmp) >= 1, message="startup retry conversion")
+        wait_loaded(session, slow.name)
+        title = session.name()
+        assert "sw.gltf" not in title, title
+        log = session.log()
+        assert f"SW_TEST_START:0:{slow.resolve()}" in log, log[-2000:]
+        for line in log.splitlines():
+            if line.startswith("SW_TEST_ARGS:"):
+                assert line.startswith("SW_TEST_ARGS:--convert-only:"), line
+        # Saved sessions keep the original CAD path instead of the display cache.
+        state = save_state(session, statefile)
+        assert state["files"] == [slow.resolve()], state["files"]
+        assert state["current"] == 0, state["current"]
+        assert state["groups"][0][1] == [slow.resolve()], state["groups"]
+        # F5 on a loaded model reloads through the original path and shared cache.
+        before = session.log().count("SW_TEST_START:")
+        session.key("F5")
+        session.wait_log_count("SW_TEST_START:", before + 1)
+        wait_for(lambda: not subtree_alive(tmp), message="reload conversion to exit")
+        wait_loaded(session, slow.name)
+        assert sw_cache_count(tmp) == 1
+        session.key("ctrl+q")
+        assert session.wait_exit() == 0
+        assert_no_children(tmp)
+    finally:
+        session.close()
+
+
+def test_startup_empty_cancel_exit(tmp, display, wrapper, slow):
+    command = [str(ROOT / "bin/swview"), str(slow), "--resolution=720,480"]
+    (tmp / "delay").write_text("30")
+    session = Session(tmp, display, wrapper, command=command)
+    try:
+        wait_converting(session, slow.name)
+        session.wait_log("SW_TEST_START:30:")
+        session.key("Escape")
+        session.wait_log("SolidWorks conversion cancelled")
+        assert_no_children(tmp)
+        assert sw_cache_count(tmp) == 0
+        wait_for(session._find_window, message="empty window after cancel")
+        session.key("ctrl+q")
+        assert session.wait_exit() == 0
+        assert_no_children(tmp)
+    finally:
+        session.close()
+
+
+def test_startup_cancel_navigation(tmp, display, wrapper, slow, other):
+    command = [
+        str(ROOT / "bin/swview"),
+        str(slow),
+        str(other),
+        "--resolution=720,480",
+    ]
+    (tmp / "delay").write_text("30")
+    session = Session(tmp, display, wrapper, command=command)
+    try:
+        wait_converting(session, slow.name)
+        session.wait_log("SW_TEST_START:30:")
+        session.key("Escape")
+        session.wait_log("SolidWorks conversion cancelled")
+        assert_no_children(tmp)
+        assert sw_cache_count(tmp) == 0
+        (tmp / "delay").write_text("0")
+        session.key("Down")
+        session.wait_log_count("SW_TEST_START:", 2)
+        wait_for(lambda: sw_cache_count(tmp) >= 1, message="navigation conversion")
+        wait_loaded(session, other.name)
+        assert "(2/2)" in session.name(), session.name()
+        assert sw_cache_count(tmp) == 1
+        session.key("ctrl+q")
+        assert session.wait_exit() == 0
+        assert_no_children(tmp)
+    finally:
+        session.close()
+
+
+def test_startup_camera(tmp, display, wrapper, slow):
+    baseline_state = tmp / "state-baseline.json"
+    baseline_command = [
+        str(ROOT / "bin/swview"),
+        str(slow),
+        "--resolution=720,480",
+        f"--statefile-filename={baseline_state}",
+    ]
+    (tmp / "delay").write_text("0")
+    baseline_session = Session(tmp, display, wrapper, command=baseline_command)
+    try:
+        wait_loaded(baseline_session, slow.name)
+        baseline_state_data = save_state(baseline_session, baseline_state)
+        assert baseline_state_data["files"] == [slow.resolve()], baseline_state_data["files"]
+        baseline_camera = camera_from_state(baseline_state_data)
+        baseline_session.key("ctrl+q")
+        assert baseline_session.wait_exit() == 0
+    finally:
+        baseline_session.close()
+    reset_tmp(tmp)
+    make_fixture(slow)
+
+    retry_state = tmp / "state-camera.json"
+    retry_command = [
+        str(ROOT / "bin/swview"),
+        str(slow),
+        "--resolution=720,480",
+        f"--statefile-filename={retry_state}",
+    ]
+    (tmp / "delay").write_text("30")
+    session = Session(tmp, display, wrapper, command=retry_command)
+    try:
+        wait_converting(session, slow.name)
+        session.wait_log("SW_TEST_START:30:")
+        session.key("Escape")
+        session.wait_log("SolidWorks conversion cancelled")
+        assert_no_children(tmp)
+        (tmp / "delay").write_text("0")
+        session.key("F5")
+        session.wait_log_count("SW_TEST_START:", 2)
+        wait_for(lambda: sw_cache_count(tmp) >= 1, message="camera retry conversion")
+        wait_loaded(session, slow.name)
+        retry_state_data = save_state(session, retry_state)
+        assert retry_state_data["files"] == [slow.resolve()], retry_state_data["files"]
+        retry_camera = camera_from_state(retry_state_data)
+        assert cameras_equal(retry_camera, baseline_camera), (retry_camera, baseline_camera)
+        distance = math.dist(retry_camera["position"], retry_camera["focal_point"])
+        assert distance > 1.0, retry_camera
+        # F5 on an existing model keeps the user camera instead of re-framing.
+        session.scroll(3)
+        time.sleep(0.5)
+        zoomed_camera = camera_from_state(save_state(session, retry_state))
+        assert not cameras_equal(zoomed_camera, baseline_camera), zoomed_camera
+        before = session.log().count("SW_TEST_START:")
+        session.key("F5")
+        session.wait_log_count("SW_TEST_START:", before + 1)
+        wait_for(lambda: not subtree_alive(tmp), message="reload conversion to exit")
+        time.sleep(0.5)
+        wait_loaded(session, slow.name)
+        reloaded_camera = camera_from_state(save_state(session, retry_state))
+        assert cameras_equal(reloaded_camera, zoomed_camera), (reloaded_camera, zoomed_camera)
+        session.key("ctrl+q")
+        assert session.wait_exit() == 0
+        assert_no_children(tmp)
+    finally:
+        session.close()
+
+
+def test_launcher_dispatch(tmp):
+    appdir = tmp / "fake-app"
+    bindir = appdir / "usr/bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    record = tmp / "viewer-record"
+    viewer = bindir / "f3d"
+    viewer.write_text(
+        "#!/bin/sh\n"
+        "{\n"
+        "  echo LAUNCH\n"
+        "  for a in \"$@\"; do echo \"ARG:$a\"; done\n"
+        "  echo \"ENV_MODE:${SWVIEW_MODE:-}\"\n"
+        "  echo \"ENV_APPEARANCE:${SWVIEW_SOURCE_APPEARANCE:-}\"\n"
+        "  echo \"ENV_ACTIVE:${F3D_SWVIEW_ACTIVE:-}\"\n"
+        "  echo \"ENV_SWVIEW:${F3D_CLIP_SWVIEW:-}\"\n"
+        "} >> \"$F3D_TEST_RECORD\"\n"
+    )
+    viewer.chmod(0o755)
+    part = tmp / "测试 Model.SldPrt"
+    make_fixture(part)
+    env = dict(os.environ)
+    env.pop("F3D_SWVIEW_ACTIVE", None)
+    env.pop("F3D_CLIP_SWVIEW", None)
+    env.update(F3D_CLIP_APPDIR=str(appdir), F3D_TEST_RECORD=str(record))
+    for launcher, args, mode in (
+        (ROOT / "payload/usr/bin/f3d-clip", ["--mode=mesh", "--resolution=720,480"], "mesh"),
+        (ROOT / "payload/usr/bin/swview", ["--mode=brep"], "brep"),
+    ):
+        record.unlink(missing_ok=True)
+        result = subprocess.run(
+            [str(launcher), str(part), *args],
+            cwd=tmp,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert result.returncode == 0, result.stderr
+        lines = record.read_text().splitlines()
+        assert lines.count("LAUNCH") == 1, lines
+        assert f"ARG:{part.resolve()}" in lines, lines
+        assert "ARG:--scene-hierarchy" in lines, lines
+        assert f"ARG:{args[0]}" not in lines, lines
+        assert f"ENV_MODE:{mode}" in lines, lines
+        assert "ENV_APPEARANCE:1" in lines, lines
+        assert "ENV_ACTIVE:1" in lines, lines
+        assert str(ROOT / "payload/usr/bin/swview") in "\n".join(lines), lines
+
+
+def test_swview_version_and_errors(tmp):
+    part = tmp / "warm.SLDPRT"
+    make_fixture(part)
+    env = dict(
+        os.environ,
+        XDG_CACHE_HOME=str(tmp / "version-cache"),
+        SWVIEW_MODE="auto",
+        SWVIEW_SOURCE_APPEARANCE="1",
+        SWVIEW_PROGRESS="0",
+    )
+    for args, expected in (
+        ((), 2),
+        ((str(part), "--mode=bad"), 2),
+        ((str(tmp / "missing.sldprt"),), 1),
+    ):
+        result = subprocess.run(
+            [str(ROOT / "bin/swview"), *args],
+            cwd=tmp,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert result.returncode == expected, (args, result.returncode, result.stderr)
+    drawing = tmp / "drawing.slddrw"
+    make_fixture(drawing)
+    result = subprocess.run(
+        [str(ROOT / "bin/swview"), str(drawing)],
+        cwd=tmp,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 2 and "工程图" in result.stderr, result.stderr
+    bad_appearance = subprocess.run(
+        [str(ROOT / "bin/swview"), str(part)],
+        cwd=tmp,
+        env=dict(env, SWVIEW_SOURCE_APPEARANCE="2"),
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert bad_appearance.returncode == 2, bad_appearance.stderr
+    # The viewer exits on --version before loading files, so swview must still convert
+    # synchronously to keep cache warm-up deterministic.
+    result = subprocess.run(
+        [str(ROOT / "bin/swview"), str(part), "--version"],
+        cwd=tmp,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Version:" in result.stdout + result.stderr
+    cache = tmp / "version-cache/swview-native"
+    assert len(list(cache.glob("*.model/sw.bin"))) == 1, list(cache.iterdir())
+
+
+def test_windows_launcher_args(tmp):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "f3d_clip_win_test", ROOT / "packaging/windows/f3d_clip_win.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    part = tmp / "win.SldAsm"
+    make_fixture(part)
+    converted = tmp / "win.gltf"
+    converted.write_text("{}")
+    calls = []
+    conversions = []
+    saved_argv = sys.argv
+    saved_env = {
+        key: os.environ.get(key)
+        for key in ("SWVIEW_MODE", "SWVIEW_SOURCE_APPEARANCE", "SWVIEW_PROGRESS")
+    }
+    old_convert = module.convert_sw
+    old_run = module.run_viewer
+    try:
+
+        def fake_convert(source, mode, appearance):
+            conversions.append((source, mode, appearance))
+            return converted
+
+        def fake_run(args):
+            calls.append(list(args))
+            return 0
+
+        module.convert_sw = fake_convert
+        module.run_viewer = fake_run
+
+        def invoke(args, env_extra=None):
+            calls.clear()
+            conversions.clear()
+            for key in saved_env:
+                os.environ.pop(key, None)
+            if env_extra:
+                os.environ.update(env_extra)
+            sys.argv = ["f3d_clip_win.py", *args]
+            return module.main()
+
+        # --mode= before and after the file, with viewer options before the file.
+        assert invoke(["--mode=brep", str(part)]) == 0
+        assert not conversions
+        assert calls[-1][0] == str(part.resolve()), calls[-1]
+        assert "--scene-hierarchy" in calls[-1], calls[-1]
+        assert "--mode=brep" not in calls[-1], calls[-1]
+        assert os.environ["SWVIEW_MODE"] == "brep"
+        assert os.environ["SWVIEW_SOURCE_APPEARANCE"] == "1"
+
+        assert invoke([str(part), "--mode=mesh", "--resolution=720,480"]) == 0
+        assert not conversions
+        assert calls[-1][0] == str(part.resolve()), calls[-1]
+        assert "--scene-hierarchy" in calls[-1], calls[-1]
+        assert "--resolution=720,480" in calls[-1], calls[-1]
+        assert "--mode=mesh" not in calls[-1], calls[-1]
+        assert os.environ["SWVIEW_MODE"] == "mesh"
+
+        leading_source, leading_mode, leading_appearance, leading_rest = module.parse_sw_args(
+            ["--resolution=720,480", "--mode=auto", "--verbose=debug", str(part), "--show-grid"]
+        )
+        assert leading_source == part.resolve()
+        assert leading_mode == "auto"
+        assert leading_appearance == "1"
+        assert leading_rest == ["--resolution=720,480", "--verbose=debug", "--show-grid"]
+        assert invoke(
+            ["--resolution=720,480", "--mode=auto", "--verbose=debug", str(part), "--show-grid"]
+        ) == 0
+        assert not conversions
+        assert calls[-1][0] == str(part.resolve()), calls[-1]
+        for option in ("--resolution=720,480", "--verbose=debug", "--show-grid"):
+            assert option in calls[-1], calls[-1]
+        assert "--mode=auto" not in calls[-1], calls[-1]
+
+        # Early-exit flags before and after the file still convert synchronously.
+        assert invoke(["--resolution=720,480", str(part), "--version"]) == 0
+        assert conversions == [(part.resolve(), "auto", "1")], conversions
+        assert calls[-1][0] == str(converted), calls[-1]
+        assert "--version" in calls[-1], calls[-1]
+        assert "--resolution=720,480" in calls[-1], calls[-1]
+
+        assert invoke(["--version", "--mode=mesh", str(part)]) == 0
+        assert conversions == [(part.resolve(), "mesh", "1")], conversions
+        assert calls[-1][0] == str(converted), calls[-1]
+        assert "--version" in calls[-1], calls[-1]
+
+        # --convert-only accepts --mode= on both sides and viewer options before the file.
+        import io
+
+        buffer = io.BytesIO()
+        stream = io.TextIOWrapper(buffer)
+        saved_stdout = sys.stdout
+        try:
+            sys.stdout = stream
+            assert invoke(
+                ["--convert-only", "--resolution=720,480", str(part), "--mode=brep"]
+            ) == 0
+            stream.flush()
+        finally:
+            sys.stdout = saved_stdout
+        assert conversions == [(part.resolve(), "brep", "1")], conversions
+        assert buffer.getvalue() == str(converted).encode(), buffer.getvalue()
+        assert not calls
+
+        # Launching with no arguments opens an empty viewer window without converting.
+        assert invoke([]) == 0
+        assert not conversions
+        assert calls == [[]], calls
+
+        for bad_args, env_extra in (
+            ([str(part), "--mode=bad"], None),
+            (["--mode=bad", str(part)], None),
+            (["--convert-only"], None),
+            ([str(part)], {"SWVIEW_SOURCE_APPEARANCE": "2"}),
+        ):
+            try:
+                invoke(bad_args, env_extra)
+            except SystemExit:
+                pass
+            else:
+                raise AssertionError(f"expected SystemExit for {bad_args}, {env_extra}")
+            assert not conversions and not calls
+    finally:
+        sys.argv = saved_argv
+        module.convert_sw = old_convert
+        module.run_viewer = old_run
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def main():
@@ -533,9 +1043,26 @@ def main():
         assert pair.is_file(), pair
         slow = tmp / "slow.sldprt"
         make_fixture(slow)
+        other = tmp / "other.sldprt"
+        make_fixture(other)
         broken = tmp / "broken.sldasm"
         broken.write_bytes(b"broken")
+        appdir = make_appdir(tmp)
+        test_swview_version_and_errors(tmp)
+        test_windows_launcher_args(tmp)
+        test_launcher_dispatch(tmp)
+        reset_tmp(tmp)
+        startup_scenarios = tuple(
+            (lambda launcher=launcher: test_startup_launcher(
+                tmp, xvfb.display, wrapper, launcher, slow, other, appdir
+            ))
+            for launcher in ("swview", "f3d-clip", "payload-swview", "payload-f3d-clip")
+        )
         scenarios = (
+            *startup_scenarios,
+            lambda: test_startup_empty_cancel_exit(tmp, xvfb.display, wrapper, slow),
+            lambda: test_startup_cancel_navigation(tmp, xvfb.display, wrapper, slow, other),
+            lambda: test_startup_camera(tmp, xvfb.display, wrapper, slow),
             lambda: test_cancel_and_reopen(tmp, xvfb.display, wrapper, slow, pair),
             lambda: test_replace(tmp, xvfb.display, wrapper, slow, pair),
             lambda: test_failure(tmp, xvfb.display, wrapper, pair, broken),
@@ -546,8 +1073,9 @@ def main():
         for scenario in scenarios:
             reset_tmp(tmp)
             make_fixture(slow)
+            make_fixture(other)
             scenario()
-    print("SW async cancel/replace/failure/success/exit passed")
+    print("SW async startup/cancel/replace/failure/success/exit passed")
 
 
 if __name__ == "__main__":

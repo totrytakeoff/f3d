@@ -87,6 +87,11 @@ protected:
 
   bool GetNeedToRebuildShaders(vtkOpenGLHelper& cellBO, vtkRenderer* ren, vtkActor* act) override;
 
+  /**
+   * Whether the reflection shader path is usable with the current textures.
+   */
+  bool HasReflectionTextures() const;
+
   double OriginOffset[3] = { 0.0, 0.0, 0.0 };
   double FadeDistance = 10.0;
   double UnitSquare = 1.0;

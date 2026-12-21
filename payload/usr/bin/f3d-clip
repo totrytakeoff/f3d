@@ -2,20 +2,22 @@
 set -e
 self=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
-case "${1:-}" in
-  -*) ;;
-  *.[sS][lL][dD][pP][rR][tT]|*.[sS][lL][dD][aA][sS][mM])
-    exec "$self/swview" "$@"
-    ;;
-  *.[sS][tT][eE][pP]|*.[sS][tT][pP])
-    # stepview invokes the viewer with the normalized STEP and this guard.
-    if [ "${F3D_STEPVIEW_NORMALIZED:-0}" = 0 ]; then
-      exec "$self/stepview" "$@"
-    fi
-    ;;
-esac
+if [ "${F3D_SWVIEW_ACTIVE:-0}" != 1 ]; then
+  case "${1:-}" in
+    -*) ;;
+    *.[sS][lL][dD][pP][rR][tT]|*.[sS][lL][dD][aA][sS][mM])
+      exec "$self/swview" "$@"
+      ;;
+    *.[sS][tT][eE][pP]|*.[sS][tT][pP])
+      # stepview invokes the viewer with the normalized STEP and this guard.
+      if [ "${F3D_STEPVIEW_NORMALIZED:-0}" = 0 ]; then
+        exec "$self/stepview" "$@"
+      fi
+      ;;
+  esac
+fi
 
-export F3D_CLIP_SWVIEW="$self/swview"
+export F3D_CLIP_SWVIEW="${F3D_CLIP_SWVIEW:-$self/swview}"
 viewer=/opt/f3d-clip/bin/f3d
 if [ -n "${F3D_CLIP_APPDIR:-}" ]; then
   viewer="$F3D_CLIP_APPDIR/usr/bin/f3d"

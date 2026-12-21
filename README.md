@@ -28,7 +28,7 @@ chmod +x ./f3d-clip-4.0.1-6-x86_64.AppImage
 
 ## 本机运行
 
-开发版可直接启动 `./bin/f3d-clip`，点击顶部“打开”、按 `Ctrl+O` 或把 `.SLDPRT` / `.SLDASM` 拖进窗口。无需预先转换或指定启动参数。大装配首次转换期间窗口可能暂时无法操作。
+开发版可直接启动 `./bin/f3d-clip`，点击顶部“打开”、按 `Ctrl+O` 或把 `.SLDPRT` / `.SLDASM` 拖进窗口。无需预先转换或指定启动参数。从命令行或系统直接打开 SW 文件时，窗口先出现并在窗口内后台转换，可查看进度、按 Esc 取消或按 F5 重试。转换失败或取消时保持当前窗口可用。
 
 ```bash
 cd /home/myself/workspace/f3d

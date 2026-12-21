@@ -82,7 +82,8 @@ void vtkF3DOpenGLGridMapper::ReplaceShaderValues(
     "}\n"
   );
 
-  if (this->ReflectionStrength > 0.0)
+  const bool useReflection = this->HasReflectionTextures();
+  if (useReflection)
   {
     vtkShaderProgram::Substitute(FSSource, "//VTK::Reflection::Dec",
       "uniform sampler2D reflectionDepthTexture;\n"
@@ -118,7 +119,7 @@ void vtkF3DOpenGLGridMapper::ReplaceShaderValues(
     "  gl_FragData[0] = color;\n"
   );
 
-  if (this->ReflectionStrength > 0.0)
+  if (useReflection)
   {
     vtkShaderProgram::Substitute(FSSource, "  //VTK::Reflection::Impl",
       "  if (gl_FrontFacing)\n"
@@ -139,7 +140,7 @@ void vtkF3DOpenGLGridMapper::ReplaceShaderValues(
   shaders[vtkShader::Fragment]->SetSource(FSSource);
   shaders[vtkShader::Vertex]->SetSource(VSSource);
 
-  this->ShaderBuiltWithReflection = this->ReflectionStrength > 0.0f;
+  this->ShaderBuiltWithReflection = useReflection;
 
   // add camera uniforms declaration
   this->ReplaceShaderPositionVC(shaders, ren, actor);
@@ -207,7 +208,7 @@ void vtkF3DOpenGLGridMapper::SetMapperShaderParameters(
   cellBO.Program->SetUniform4f("axis2Color", this->Axis2Color);
   cellBO.Program->SetUniformf("lineOpacity", this->LineOpacity);
 
-  if (this->ReflectionStrength > 0.0)
+  if (this->HasReflectionTextures())
   {
     cellBO.Program->SetUniformf("reflectionStrength", this->ReflectionStrength);
     cellBO.Program->SetUniformi(
@@ -265,7 +266,8 @@ double* vtkF3DOpenGLGridMapper::GetBounds()
 //-----------------------------------------------------------------------------
 void vtkF3DOpenGLGridMapper::RenderPiece(vtkRenderer* ren, vtkActor* actor)
 {
-  if (this->ReflectionStrength > 0.0)
+  const bool useReflection = this->HasReflectionTextures();
+  if (useReflection)
   {
     this->ReflectionColorTexture->Activate();
     this->ReflectionDepthTexture->Activate();
@@ -277,7 +279,7 @@ void vtkF3DOpenGLGridMapper::RenderPiece(vtkRenderer* ren, vtkActor* actor)
 
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-  if (this->ReflectionStrength > 0.0)
+  if (useReflection)
   {
     this->ReflectionColorTexture->Deactivate();
     this->ReflectionDepthTexture->Deactivate();
@@ -290,5 +292,13 @@ bool vtkF3DOpenGLGridMapper::GetNeedToRebuildShaders(
 {
   const vtkMTimeType renderPassMTime = this->GetRenderPassStageMTime(act, &cellBO);
   return cellBO.Program == nullptr || cellBO.ShaderSourceTime < renderPassMTime ||
-    this->ShaderBuiltWithReflection != (this->ReflectionStrength > 0.0f);
+    this->ShaderBuiltWithReflection != this->HasReflectionTextures();
+}
+
+//-----------------------------------------------------------------------------
+bool vtkF3DOpenGLGridMapper::HasReflectionTextures() const
+{
+  return this->ReflectionStrength > 0.0f &&
+    this->ReflectionColorTexture.GetPointer() != nullptr &&
+    this->ReflectionDepthTexture.GetPointer() != nullptr;
 }

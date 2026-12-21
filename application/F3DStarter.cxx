@@ -1621,6 +1621,13 @@ public:
     {
       request->Task->Cancel();
     }
+    if (this->CurrentFilesGroupIndex < 0 && request->GroupIndex >= 0 &&
+      request->GroupIndex < static_cast<int>(this->FilesGroups.size()) &&
+      this->FilesGroups[request->GroupIndex].second == request->Paths)
+    {
+      // No model was loaded yet; keep navigation and reload targeting this file group.
+      this->CurrentFilesGroupIndex = request->GroupIndex;
+    }
     this->RestoreLoadedUi();
     return true;
   }
@@ -1664,6 +1671,7 @@ public:
 
   bool InteractiveMode = false;
   bool SuppressAsyncLoad = false;
+  bool AllowInitialAsyncSw = false;
   std::string CurrentFilenameInfo;
   std::string CurrentWindowTitle;
   std::optional<f3d::camera_state_t> PendingCameraRestore;
@@ -1985,7 +1993,15 @@ int F3DStarter::Start(int argc, char** argv)
     this->AddFile(file == F3D_PIPED ? fs::path(file) : f3d::utils::collapsePath(file));
   }
 
-  // Load a file, the statefile current group when one was restored
+  // Load a file, the statefile current group when one was restored. Interactive GUI
+  // invocations create the window first and convert SolidWorks files asynchronously.
+  const F3DInternals::F3DAppOptions& appOptions = this->Internals->AppOptions;
+  this->Internals->AllowInitialAsyncSw = !appOptions.NoRender &&
+    appOptions.Output.empty() && appOptions.OutputVideo.empty() &&
+    appOptions.Reference.empty() && !appOptions.BindingsList &&
+    appOptions.CommandScriptFile.empty() && appOptions.InteractionTestPlayFile.empty() &&
+    appOptions.InteractionTestRecordFile.empty() && appOptions.LoadStatefile.empty() &&
+    appOptions.SaveStatefile.empty();
   if (statefileFileGroups.has_value())
   {
     const int size = static_cast<int>(this->Internals->FilesGroups.size());
@@ -1996,6 +2012,7 @@ int F3DStarter::Start(int argc, char** argv)
   {
     this->LoadFileGroup();
   }
+  this->Internals->AllowInitialAsyncSw = false;
 
   this->Internals->ConsumeStatefileCameraOptions();
 
@@ -2417,6 +2434,7 @@ int F3DStarter::Start(int argc, char** argv)
 //----------------------------------------------------------------------------
 void F3DStarter::LoadFileGroup(int index, bool relativeIndex, bool forceClear)
 {
+  this->CancelAsyncSwConversion(false);
   int groupIndex = this->Internals->CurrentFilesGroupIndex;
   if (relativeIndex)
   {
@@ -2439,7 +2457,6 @@ void F3DStarter::LoadFileGroup(int index, bool relativeIndex, bool forceClear)
     groupIndex = -1;
   }
 
-  this->CancelAsyncSwConversion(false);
   if (groupIndex >= 0)
   {
     // Clear only if we change the group to load
@@ -2450,7 +2467,9 @@ void F3DStarter::LoadFileGroup(int index, bool relativeIndex, bool forceClear)
     const std::string groupIdx = "(" + std::to_string(groupIndex + 1) + "/" +
       std::to_string(this->Internals->FilesGroups.size()) + ")";
     const std::vector<fs::path>& paths = this->Internals->FilesGroups[groupIndex].second;
-    if (this->Internals->InteractiveMode && !this->Internals->SuppressAsyncLoad &&
+    if ((this->Internals->InteractiveMode || this->Internals->AllowInitialAsyncSw) &&
+      !this->Internals->SuppressAsyncLoad &&
+      !this->Internals->Engine->getWindow().isOffscreen() &&
       std::ranges::any_of(paths, F3DSw::IsSolidWorks))
     {
       auto restoreCamera = std::move(this->Internals->PendingCameraRestore);
@@ -3408,7 +3427,9 @@ int F3DStarter::AddFile(const fs::path& path, bool quiet)
 bool F3DStarter::LoadRelativeFileGroup(int index, bool restoreCamera, bool forceClear)
 {
   std::optional<f3d::camera_state_t> camState;
-  if (restoreCamera)
+  // An empty window has only a placeholder camera; restoring it after the first load would
+  // frame a tiny region of the model. Keep the camera only when a model is already loaded.
+  if (restoreCamera && !this->Internals->LoadedFiles.empty())
   {
     camState = this->Internals->Engine->getWindow().getCamera().getState();
   }
@@ -3607,6 +3628,13 @@ void F3DStarter::FinishAsyncSwConversion()
     if (previousGroupIndex >= 0 && previousGroupIndex < groupCount)
     {
       this->Internals->CurrentFilesGroupIndex = previousGroupIndex;
+    }
+    else if (previousGroupIndex < 0 && pending->GroupIndex >= 0 &&
+      pending->GroupIndex < groupCount &&
+      this->Internals->FilesGroups[pending->GroupIndex].second == pending->Paths)
+    {
+      // Keep an initially failed group reachable through navigation and reload.
+      this->Internals->CurrentFilesGroupIndex = pending->GroupIndex;
     }
     this->Internals->NormalizeCurrentFilesGroupIndex();
     this->Internals->RestoreLoadedUi();

@@ -190,20 +190,17 @@ def parse_sw_args(args):
     mode = os.environ.get("SWVIEW_MODE", "auto")
     appearance = os.environ.get("SWVIEW_SOURCE_APPEARANCE", "1")
     file = None
+    leading = []
     rest = []
-    index = 0
-    while index < len(args):
-        arg = args[index]
-        if file is None and arg.startswith("--mode="):
+    for arg in args:
+        if arg.startswith("--mode="):
             mode = arg.split("=", 1)[1]
-            index += 1
-            continue
-        if file is None:
+        elif file is None and arg.startswith("-"):
+            leading.append(arg)
+        elif file is None:
             file = arg
-            index += 1
-            continue
-        rest = args[index:]
-        break
+        else:
+            rest.append(arg)
     if file is None:
         raise SystemExit(
             "用法：f3d-clip <零件.sldprt|装配体.sldasm> [--mode=auto|mesh|brep] [查看器选项]"
@@ -212,7 +209,7 @@ def parse_sw_args(args):
         raise SystemExit(f"模式必须为 auto、mesh 或 brep（当前：{mode}）")
     if appearance not in ("0", "1"):
         raise SystemExit("SWVIEW_SOURCE_APPEARANCE 必须为 0 或 1")
-    return Path(file).resolve(), mode, appearance, rest
+    return Path(file).resolve(), mode, appearance, leading + rest
 
 
 def first_positional(args):
@@ -220,6 +217,19 @@ def first_positional(args):
         if not arg.startswith("-"):
             return arg
     return None
+
+
+EARLY_EXIT_VIEWER_FLAGS = frozenset(
+    (
+        "--version",
+        "--help",
+        "-h",
+        "--list-readers",
+        "--scan-plugins",
+        "--list-rendering-backends",
+        "--list-video-encoders",
+    )
+)
 
 
 def main() -> int:
@@ -241,8 +251,14 @@ def main() -> int:
         source, mode, appearance, rest = parse_sw_args(args)
         if not source.is_file():
             raise SystemExit(f"找不到文件：{source}")
-        gltf = convert_sw(source, mode, appearance)
-        return run_viewer([str(gltf), "--scene-hierarchy"] + rest)
+        if any(arg in EARLY_EXIT_VIEWER_FLAGS for arg in rest):
+            gltf = convert_sw(source, mode, appearance)
+            return run_viewer([str(gltf), "--scene-hierarchy"] + rest)
+        # Show the window first; F3D decides interactive vs offline handling and converts
+        # SolidWorks files asynchronously in its embedded conversion process.
+        os.environ["SWVIEW_MODE"] = mode
+        os.environ["SWVIEW_SOURCE_APPEARANCE"] = appearance
+        return run_viewer([str(source), "--scene-hierarchy"] + rest)
 
     if extension in (".step", ".stp"):
         source, rest = split_file_args(args)

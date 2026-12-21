@@ -1,8 +1,8 @@
 #!/bin/sh
-# swview — one-click open SolidWorks .SLDPRT / .SLDASM without FreeCAD
-# Converts directly using embedded OpenSW (Mode A: fast display mesh,
-# Mode B: OpenSW Parasolid->STEP + OCCT f3d-step-tess, or auto: A with B fallback),
-# then opens the resulting glTF in f3d-clip.
+# swview — one-click open SolidWorks .SLDPRT / .SLDASM without FreeCAD.
+# Interactive launches show the viewer first and convert asynchronously inside it.
+# Offline/version invocations convert synchronously; --convert-only is used by the
+# viewer's conversion subprocess and prints the cached glTF path.
 set -e
 if [ "$#" -lt 1 ]; then
   echo "用法：swview <零件.sldprt|装配体.sldasm> [--mode=auto|mesh|brep] [其他查看器选项]" >&2
@@ -22,10 +22,8 @@ if [ "$1" = --convert-only ]; then
 fi
 mode=${SWVIEW_MODE:-auto}
 file=""
-extra_args=""
 # Parse optional --mode=... before/after file path without breaking viewer flags
 set -- "$@"
-parsed_count=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --mode=*)
@@ -80,9 +78,24 @@ for t in "$self/f3d-step-tess" \
   if [ -x "$t" ]; then tess=$t; break; fi
 done
 
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/swview-native"
-mkdir -p "$cache"
-scene_key=$(python3 -I - "$file" "$converter" "$mode" "$appearance" <<'PYKEY'
+# --version/--help and similar flags exit in the viewer before it can load files,
+# so preserve the old synchronous conversion (and cache warm-up) for them.
+sync=0
+if [ "$convert_only" = 1 ]; then
+  sync=1
+fi
+for arg in "$@"; do
+  case "$arg" in
+    --version|--help|-h|--list-readers|--scan-plugins|--list-rendering-backends|--list-video-encoders)
+      sync=1
+      ;;
+  esac
+done
+
+if [ "$sync" = 1 ]; then
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/swview-native"
+  mkdir -p "$cache"
+  scene_key=$(python3 -I - "$file" "$converter" "$mode" "$appearance" <<'PYKEY'
 import hashlib
 from pathlib import Path
 import sys
@@ -109,31 +122,32 @@ print(key.hexdigest())
 PYKEY
 )
 
-model="$cache/$scene_key.model"
-gltf="$model/sw.gltf"
+  model="$cache/$scene_key.model"
+  gltf="$model/sw.gltf"
 
-exec 9>"$cache/$scene_key.lock"
-flock -x 9
+  exec 9>"$cache/$scene_key.lock"
+  flock -x 9
 
-if [ ! -s "$gltf" ] || [ ! -s "$model/sw.bin" ] || [ "$file" -nt "$gltf" ] || { [ "$appearance" = 1 ] && [ ! -s "$model/sw.appearance.json" ]; }; then
-  rm -rf "$model.tmp" "$model"
-  mkdir -p "$model.tmp"
-  echo "swview：正在原生转换 $(basename "$file")（模式：$mode，无 FreeCAD 依赖）…" >&2
-  PYTHONDONTWRITEBYTECODE=1 python3 "$converter" "$file" "$model.tmp/sw.gltf" \
-    --mode="$mode" --appearance="$appearance" --tess="$tess" >&2 || {
-      rm -rf "$model.tmp"
-      echo "swview：转换失败" >&2
-      exit 1
-    }
-  mv "$model.tmp" "$model"
-fi
+  if [ ! -s "$gltf" ] || [ ! -s "$model/sw.bin" ] || [ "$file" -nt "$gltf" ] || { [ "$appearance" = 1 ] && [ ! -s "$model/sw.appearance.json" ]; }; then
+    rm -rf "$model.tmp" "$model"
+    mkdir -p "$model.tmp"
+    echo "swview：正在原生转换 $(basename "$file")（模式：$mode，无 FreeCAD 依赖）…" >&2
+    PYTHONDONTWRITEBYTECODE=1 python3 "$converter" "$file" "$model.tmp/sw.gltf" \
+      --mode="$mode" --appearance="$appearance" --tess="$tess" >&2 || {
+        rm -rf "$model.tmp"
+        echo "swview：转换失败" >&2
+        exit 1
+      }
+    mv "$model.tmp" "$model"
+  fi
 
-flock -u 9
-exec 9>&-
+  flock -u 9
+  exec 9>&-
 
-if [ "$convert_only" = 1 ]; then
-  printf '%s' "$gltf"
-  exit 0
+  if [ "$convert_only" = 1 ]; then
+    printf '%s' "$gltf"
+    exit 0
+  fi
 fi
 
 font=""
@@ -148,8 +162,17 @@ elif command -v f3d-clip >/dev/null 2>&1; then
 else
   echo "swview：未找到 f3d-clip 查看器" >&2; exit 1
 fi
-if [ -n "$font" ]; then
-  exec "$runner" "$gltf" --scene-hierarchy --font-file="$font" "$@"
+if [ "$sync" = 1 ]; then
+  target="$gltf"
 else
-  exec "$runner" "$gltf" --scene-hierarchy "$@"
+  # Let the viewer decide interactive vs offline mode and use its async conversion flow.
+  export SWVIEW_MODE="$mode"
+  export SWVIEW_SOURCE_APPEARANCE="$appearance"
+  export F3D_SWVIEW_ACTIVE=1
+  target="$file"
+fi
+if [ -n "$font" ]; then
+  exec "$runner" "$target" --scene-hierarchy --font-file="$font" "$@"
+else
+  exec "$runner" "$target" --scene-hierarchy "$@"
 fi

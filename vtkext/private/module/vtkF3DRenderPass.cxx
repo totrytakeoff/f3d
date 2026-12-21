@@ -211,9 +211,33 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
     }
   }
 
+  // Grid actors can become visible after this pass was initialized (for instance when the
+  // first model is loaded into an empty scene). Always refresh their reflection textures.
+  auto bindReflectionTextures = [this, s]()
+  {
+    vtkProp* const* currentProps = s->GetPropArray();
+    for (int i = 0; i < s->GetPropArrayCount(); i++)
+    {
+      vtkActor* actor = vtkActor::SafeDownCast(currentProps[i]);
+      if (actor)
+      {
+        vtkF3DOpenGLGridMapper* gridMapper =
+          vtkF3DOpenGLGridMapper::SafeDownCast(actor->GetMapper());
+        if (gridMapper)
+        {
+          gridMapper->SetReflectionColorTexture(
+            this->BakeReflectionPass ? this->BakeReflectionPass->GetColorTexture() : nullptr);
+          gridMapper->SetReflectionDepthTexture(
+            this->BakeReflectionPass ? this->BakeReflectionPass->GetDepthTexture() : nullptr);
+        }
+      }
+    }
+  };
+
   if (this->InitializeTime == this->MTime)
   {
-    // already initialized
+    // already initialized, but the grid actor or its visibility may have changed
+    bindReflectionTextures();
     return;
   }
 
@@ -356,21 +380,6 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
     this->BakeReflectionPass = vtkSmartPointer<vtkFramebufferPass>::New();
     this->BakeReflectionPass->SetColorFormat(vtkTextureObject::Float16);
     this->BakeReflectionPass->SetDelegatePass(camP);
-
-    for (int i = 0; i < s->GetPropArrayCount(); i++)
-    {
-      vtkActor* actor = vtkActor::SafeDownCast(props[i]);
-      if (actor)
-      {
-        vtkF3DOpenGLGridMapper* gridMapper =
-          vtkF3DOpenGLGridMapper::SafeDownCast(actor->GetMapper());
-        if (gridMapper)
-        {
-          gridMapper->SetReflectionColorTexture(this->BakeReflectionPass->GetColorTexture());
-          gridMapper->SetReflectionDepthTexture(this->BakeReflectionPass->GetDepthTexture());
-        }
-      }
-    }
   }
 
   {
@@ -400,6 +409,8 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
   }
 
   this->InitializeTime = this->GetMTime();
+
+  bindReflectionTextures();
 }
 
 // ----------------------------------------------------------------------------

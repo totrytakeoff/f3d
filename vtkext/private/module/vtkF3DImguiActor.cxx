@@ -1491,6 +1491,19 @@ void vtkF3DImguiActor::RenderToolbar(vtkOpenGLRenderWindow* renWin)
       return clicked;
     };
 
+    if (std::any_of(this->DropBinds.begin(), this->DropBinds.end(),
+          [](const auto& bind) { return bind.second == "Ctrl+O"; }))
+    {
+      if (ImGui::SmallButton("打开"))
+      {
+        triggerCmd("open_file_dialog");
+      }
+      if (ImGui::IsItemHovered())
+      {
+        ImGui::SetTooltip("打开模型 (Ctrl+O) · SLDPRT / SLDASM / STEP");
+      }
+      ImGui::SameLine();
+    }
     if (toggleBtn("装配树", this->SceneHierarchyVisible))
     {
       triggerCmd("toggle ui.scene_hierarchy.enable");

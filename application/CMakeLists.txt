@@ -1,7 +1,7 @@
 function(f3d_create_exec target_name)
   # Define f3d target
   add_executable(${target_name} ${F3D_SOURCE_FILES})
-  target_link_libraries(${target_name} PUBLIC libf3d)
+  target_link_libraries(${target_name} PUBLIC libf3d PRIVATE VTK::vtksys)
 
   if(UNIX)
     find_package(Threads REQUIRED)

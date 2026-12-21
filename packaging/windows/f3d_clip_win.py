@@ -224,6 +224,14 @@ def first_positional(args):
 
 def main() -> int:
     args = sys.argv[1:]
+    if args[:1] == ["--convert-only"]:
+        from contextlib import redirect_stdout
+        source, mode, appearance, _ = parse_sw_args(args[1:])
+        with redirect_stdout(sys.stderr):
+            gltf = convert_sw(source, mode, appearance)
+        sys.stdout.buffer.write(str(gltf).encode("utf-8"))
+        return 0
+
     target = first_positional(args)
     extension = Path(target).suffix.casefold() if target else ""
 
@@ -267,5 +275,8 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except BaseException as error:
+        if sys.argv[1:2] == ["--convert-only"]:
+            traceback.print_exc()
+            raise SystemExit(1)
         report(f"{type(error).__name__}: {error}\n\n详细日志：{LOG}")
         raise SystemExit(1)

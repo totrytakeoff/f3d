@@ -203,6 +203,17 @@ jobs:
           & "$root\python\python.exe" -X utf8 -B -c "from pathlib import Path; import f3d_clip_win as app; p = app.convert_sw(Path('fixture.SLDPRT').resolve(), 'auto', '1'); assert p.with_suffix('.bin').stat().st_size > 0"
           if ($LASTEXITCODE -ne 0) { throw "SW conversion failed" }
 
+          # Exercise the C++ loader with no graphics context or launcher pre-conversion.
+          Copy-Item fixture.SLDPRT inapp.SLDPRT
+          $check = Start-Process -FilePath "$bin\f3d.exe" -Wait -PassThru -ArgumentList @(
+            "--no-render", "--save-statefile=inapp.json", "inapp.SLDPRT"
+          )
+          if ($check.ExitCode -ne 0) { throw "Viewer SW import failed" }
+          $state = Get-Content -Raw inapp.json | ConvertFrom-Json
+          if ($state.files.Count -ne 1 -or (Split-Path -Leaf $state.files[0]) -ne "inapp.SLDPRT") {
+            throw "Viewer did not load the original SW document"
+          }
+
           $zip = Join-Path $env:GITHUB_WORKSPACE "dist\f3d-clip-$env:PKG_VERSION-windows-x86_64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Push-Location (Join-Path $env:GITHUB_WORKSPACE "pkg")

@@ -15,6 +15,7 @@ case "${1:-}" in
     ;;
 esac
 
+export F3D_CLIP_SWVIEW="$self/swview"
 viewer=/opt/f3d-clip/bin/f3d
 if [ -n "${F3D_CLIP_APPDIR:-}" ]; then
   viewer="$F3D_CLIP_APPDIR/usr/bin/f3d"

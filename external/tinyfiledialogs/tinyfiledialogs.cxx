@@ -7063,7 +7063,7 @@ char * tinyfd_openFileDialog(
 				{
 						if (aTitle&&!strcmp(aTitle,"tinyfd_query")){strcpy(tinyfd_response,"zenity");return (char *)1;}
 						strcpy( lDialogString , "zenity" ) ;
-						if ( (tfd_zenityVersion() >= 3010) && !getenv("SSH_TTY") && tfd_xpropPresent() )
+						if ( (tfd_zenityVersion() >= 3010) && (tfd_zenityVersion() < 4000) && !getenv("SSH_TTY") && tfd_xpropPresent() )
 						{
 							strcat( lDialogString, " --attach=$(sleep .01;xprop -root 32x '\t$0' _NET_ACTIVE_WINDOW | cut -f 2)"); /* contribution: Paul Rouget */
 						}

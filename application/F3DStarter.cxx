@@ -42,10 +42,12 @@
 #include "window.h"
 
 #include <nlohmann/json.hpp>
+#include <vtksys/Process.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <cctype>
 #include <cmath>
 #include <csignal>
 #include <filesystem>
@@ -54,6 +56,7 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <optional>
@@ -72,6 +75,62 @@
 #endif
 
 namespace fs = std::filesystem;
+
+namespace
+{
+bool IsSolidWorks(const fs::path& path)
+{
+  auto ext = path.extension().string();
+  std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return std::tolower(c); });
+  return ext == ".sldprt" || ext == ".sldasm";
+}
+
+// Only the importer sees the display cache. Keep the CAD path for reload, state and file watching.
+fs::path ConvertSolidWorks(const fs::path& source)
+{
+  const auto input = fs::absolute(source).string();
+#ifdef _WIN32
+  const auto root = F3DSystemTools::GetApplicationPath().parent_path().parent_path();
+  const auto python = (root / "python/python.exe").string();
+  const auto launcher = (root / "share/f3d-clip/f3d_clip_win.py").string();
+  const char* command[] = { python.c_str(), "-X", "utf8", "-B", launcher.c_str(),
+    "--convert-only", input.c_str(), nullptr };
+#else
+  const auto launcher = f3d::utils::getEnv("F3D_CLIP_SWVIEW").value_or("/usr/bin/swview");
+  const char* command[] = { launcher.c_str(), "--convert-only", input.c_str(), nullptr };
+#endif
+  std::unique_ptr<vtksysProcess, decltype(&vtksysProcess_Delete)> process(
+    vtksysProcess_New(), vtksysProcess_Delete);
+  auto* proc = process.get();
+  if (!proc || !vtksysProcess_SetCommand(proc, command))
+  {
+    return {};
+  }
+  vtksysProcess_SetOption(proc, vtksysProcess_Option_HideWindow, 1);
+  vtksysProcess_Execute(proc);
+  std::string output;
+  char* data = nullptr;
+  int count = 0;
+  while (int channel = vtksysProcess_WaitForData(proc, &data, &count, nullptr))
+  {
+    if (channel == vtksysProcess_Pipe_STDOUT)
+    {
+      output.append(data, count);
+    }
+    else
+    {
+      std::cerr.write(data, count);
+    }
+  }
+  vtksysProcess_WaitForExit(proc, nullptr);
+  if (vtksysProcess_GetState(proc) == vtksysProcess_State_Exited &&
+    vtksysProcess_GetExitValue(proc) == 0 && fs::is_regular_file(output))
+  {
+    return output;
+  }
+  return {};
+}
+}
 
 // This pointer is used to retrieve the interactor in case an OS signal is handled
 f3d::interactor* GlobalInteractor = nullptr;
@@ -395,6 +454,18 @@ public:
     }
 
     nlohmann::ordered_json root = nlohmann::ordered_json::parse(content);
+    // The library only knows the imported glTF. A saved session must survive cache eviction.
+    if (std::ranges::any_of(this->LoadedFiles, IsSolidWorks))
+    {
+      root["files"] = nlohmann::ordered_json::array();
+      for (const auto& path : this->LoadedFiles)
+      {
+        if (path != F3D_PIPED)
+        {
+          root["files"].push_back(storedPath(path));
+        }
+      }
+    }
     nlohmann::ordered_json fileGroups;
     fileGroups["current"] = this->CurrentFilesGroupIndex;
     fileGroups["groups"] = groups;
@@ -2132,13 +2203,21 @@ void F3DStarter::LoadFileGroup(int index, bool relativeIndex, bool forceClear)
   {
     // Clear only if we change the group to load
     const bool clear = forceClear ? true : this->Internals->CurrentFilesGroupIndex != groupIndex;
-    this->Internals->CurrentFilesGroupIndex = groupIndex;
 
     // Create a nice looking group index eg: "(1/5)"
     // XXX: Each group contains at least one path
     const std::string groupIdx = "(" + std::to_string(groupIndex + 1) + "/" +
       std::to_string(this->Internals->FilesGroups.size()) + ")";
-    this->LoadFileGroupInternal(this->Internals->FilesGroups[groupIndex].second, clear, groupIdx);
+    if (!this->LoadFileGroupInternal(
+          this->Internals->FilesGroups[groupIndex].second, clear, groupIdx))
+    {
+      if (this->Internals->CurrentFilesGroupIndex >= size)
+      {
+        this->Internals->CurrentFilesGroupIndex = -1;
+      }
+      return;
+    }
+    this->Internals->CurrentFilesGroupIndex = groupIndex;
 
     if (this->Internals->AppOptions.RemoveEmptyFileGroups && this->Internals->LoadedFiles.empty())
     {
@@ -2155,7 +2234,7 @@ void F3DStarter::LoadFileGroup(int index, bool relativeIndex, bool forceClear)
 }
 
 //----------------------------------------------------------------------------
-void F3DStarter::LoadFileGroupInternal(
+bool F3DStarter::LoadFileGroupInternal(
   const std::vector<fs::path>& paths, bool clear, const std::string& groupIdx)
 {
   // Make sure the animation is stopped before trying to load any file
@@ -2215,21 +2294,28 @@ void F3DStarter::LoadFileGroupInternal(
   bool unsupported = false;
 
   std::vector<fs::path> localPaths;
+  std::vector<fs::path> sourcePaths;
+  std::set<fs::path> watchPaths;
+  bool conversionFailed = false;
 
 #if F3D_MODULE_DMON
   // In the main thread, we only need to guard writing
   const std::scoped_lock lock(this->Internals->FilesToWatchMutex);
 #endif
 
-  if (clear)
+  const auto clearScene = [&]()
   {
     scene.clear();
     this->Internals->LoadedFiles.clear();
     this->Internals->FilesToWatch.clear();
-  }
+  };
 
   if (paths.empty())
   {
+    if (clear)
+    {
+      clearScene();
+    }
     // Update options even when there is no file
     // as imperative options should override dynamic option even in that case
     this->Internals->UpdateOptions(
@@ -2249,7 +2335,11 @@ void F3DStarter::LoadFileGroupInternal(
     // dynamic option change, so it is not overridden by the now stale launch options. A statefile
     // loaded at startup stays below the command line so explicit launch options win.
     // Options must be updated before checking the supported files in order to load plugins
-    std::vector<fs::path> configPaths = this->Internals->LoadedFiles;
+    std::vector<fs::path> configPaths;
+    if (!clear)
+    {
+      configPaths = this->Internals->LoadedFiles;
+    }
     std::ranges::copy(paths, std::back_inserter(configPaths));
     this->Internals->UpdateOptions(
       { this->Internals->CachedOptionsEntries, this->Internals->ConfigOptionsEntries,
@@ -2257,15 +2347,13 @@ void F3DStarter::LoadFileGroupInternal(
         this->Internals->RuntimeStatefileOptionsEntries, this->Internals->DynamicOptionsEntries,
         this->Internals->ImperativeConfigOptionsEntries },
       configPaths, false);
-    this->Internals->UpdateBindings(configPaths);
-
     this->Internals->Engine->setOptions(this->Internals->LibOptions);
 
     f3d::log::debug("Checking files:");
     for (const fs::path& tmpPath : paths)
     {
-      if (std::ranges::find(this->Internals->LoadedFiles, tmpPath) ==
-        this->Internals->LoadedFiles.end())
+      if (clear || std::ranges::find(this->Internals->LoadedFiles, tmpPath) ==
+          this->Internals->LoadedFiles.end())
       {
         if (tmpPath == F3D_PIPED)
         {
@@ -2277,14 +2365,16 @@ void F3DStarter::LoadFileGroupInternal(
         // Always add actual files to the watch set
         if (this->Internals->AppOptions.Watch)
         {
-          this->Internals->FilesToWatch.insert(tmpPath);
+          watchPaths.insert(tmpPath);
         }
 
         try
         {
-          const f3d::file_availability availability = scene.supports(tmpPath);
+          const bool sw = IsSolidWorks(tmpPath);
+          const auto availability = sw ? f3d::file_availability::SUPPORTED : scene.supports(tmpPath);
           if (!fs::exists(tmpPath))
           {
+            conversionFailed |= sw;
             f3d::log::error(tmpPath.string(), " does not exist");
           }
           else if (availability == f3d::file_availability::SUPPORTED)
@@ -2300,7 +2390,15 @@ void F3DStarter::LoadFileGroupInternal(
             }
             else
             {
-              localPaths.emplace_back(tmpPath);
+              const auto display = sw ? ConvertSolidWorks(tmpPath) : tmpPath;
+              if (display.empty())
+              {
+                f3d::log::error("SolidWorks conversion failed: ", tmpPath.string());
+                conversionFailed = true;
+                continue;
+              }
+              localPaths.emplace_back(display);
+              sourcePaths.emplace_back(tmpPath);
             }
           }
           else if (availability == f3d::file_availability::UNSUPPORTED_EXTENSION)
@@ -2340,11 +2438,28 @@ void F3DStarter::LoadFileGroupInternal(
         }
         catch (const fs::filesystem_error& ex)
         {
-          // Unreachable
+          conversionFailed |= IsSolidWorks(tmpPath);
           f3d::log::error("Error loading file: ", ex.what());
         }
       }
     }
+
+    if (conversionFailed && localPaths.empty())
+    {
+      dynamicOptions.ui.drop_zone.enable = this->Internals->LoadedFiles.empty();
+      dynamicOptions.ui.filename_info = "SolidWorks conversion failed";
+      if (!this->Internals->AppOptions.NoRender)
+      {
+        this->Internals->Engine->getInteractor().triggerNotification(dynamicOptions.ui.filename_info);
+      }
+      return false;
+    }
+    if (clear)
+    {
+      clearScene();
+    }
+    this->Internals->FilesToWatch.insert(watchPaths.begin(), watchPaths.end());
+    this->Internals->UpdateBindings(configPaths);
 
     if (!localPaths.empty())
     {
@@ -2411,7 +2526,7 @@ void F3DStarter::LoadFileGroupInternal(
           }
 
           // Update loaded files
-          std::ranges::copy(localPaths, std::back_inserter(this->Internals->LoadedFiles));
+          std::ranges::copy(sourcePaths, std::back_inserter(this->Internals->LoadedFiles));
         }
         catch (const f3d::scene::load_failure_exception& ex)
         {
@@ -2510,7 +2625,13 @@ void F3DStarter::LoadFileGroupInternal(
   f3d::options& options = this->Internals->Engine->getOptions();
   options.ui.drop_zone.enable = options.ui.drop_zone.show_logo =
     this->Internals->LoadedFiles.empty();
+  if (std::ranges::any_of(sourcePaths, IsSolidWorks) &&
+    !dynamicOptionsDict.contains("ui.scene_hierarchy.enable"))
+  {
+    options.ui.scene_hierarchy.enable = true;
+  }
   options.ui.filename_info = filenameInfo;
+  return true;
 }
 
 //----------------------------------------------------------------------------
@@ -2966,7 +3087,11 @@ void F3DStarter::ResetWindowName()
 //----------------------------------------------------------------------------
 std::vector<std::string> F3DStarter::GetExtensions()
 {
-  std::vector<std::string> filters;
+#ifdef __APPLE__
+  std::vector<std::string> filters{ "sldprt", "sldasm" };
+#else
+  std::vector<std::string> filters{ "*.sldprt", "*.SLDPRT", "*.sldasm", "*.SLDASM" };
+#endif
   for (const auto& info : f3d::engine::getReadersInfo())
   {
     for (const auto& ext : info.Extensions)
@@ -3086,7 +3211,7 @@ void F3DStarter::AddCommands()
           if (filenameStartsWithPattern(path.filename().string()))
           {
             // filter out candidate files with the unsupported extensions
-            if (fs::is_regular_file(path) &&
+            if (fs::is_regular_file(path) && !IsSolidWorks(path) &&
               supportedExtensions.find(path.extension().string()) == supportedExtensions.end())
             {
               continue;

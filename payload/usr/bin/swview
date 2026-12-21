@@ -9,6 +9,11 @@ if [ "$#" -lt 1 ]; then
   exit 2
 fi
 
+convert_only=0
+if [ "$1" = --convert-only ]; then
+  convert_only=1
+  shift
+fi
 mode=${SWVIEW_MODE:-auto}
 file=""
 extra_args=""
@@ -109,7 +114,7 @@ if [ ! -s "$gltf" ] || [ ! -s "$model/sw.bin" ] || [ "$file" -nt "$gltf" ] || { 
   mkdir -p "$model.tmp"
   echo "swview：正在原生转换 $(basename "$file")（模式：$mode，无 FreeCAD 依赖）…" >&2
   PYTHONDONTWRITEBYTECODE=1 python3 "$converter" "$file" "$model.tmp/sw.gltf" \
-    --mode="$mode" --appearance="$appearance" --tess="$tess" || {
+    --mode="$mode" --appearance="$appearance" --tess="$tess" >&2 || {
       rm -rf "$model.tmp"
       echo "swview：转换失败" >&2
       exit 1
@@ -119,6 +124,11 @@ fi
 
 flock -u 9
 exec 9>&-
+
+if [ "$convert_only" = 1 ]; then
+  printf '%s' "$gltf"
+  exit 0
+fi
 
 font=""
 for f in /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc \

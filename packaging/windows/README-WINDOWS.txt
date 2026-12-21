@@ -6,6 +6,10 @@ F3D-Clip Windows 便携版
   - .STEP / .STP       先规范编码，再用 OCCT 打开
   - 其他格式            直接交给 F3D
 
+在已启动的窗口中，点击顶部“打开”、按 Ctrl+O 或直接拖入 SLDPRT / SLDASM。
+转换完成后在当前窗口显示。首次转换大装配时窗口可能暂时无法操作。
+在窗口中打开的 SW 文件可按 F5 重新加载。暂不支持 SLDDRW 工程图。
+
 也可以在命令行使用：
   f3d-clip.cmd model.SLDASM
   f3d-clip.cmd --mode=brep model.SLDPRT

@@ -2,4 +2,8 @@
 # 免安装直接运行 f3d-clip
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 export LD_LIBRARY_PATH="$ROOT/payload/opt/f3d-clip/lib:$ROOT/vendor/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export F3D_CLIP_SWVIEW="$ROOT/bin/swview"
+if [ -f /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc ]; then
+  set -- --font-file=/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc "$@"
+fi
 exec "$ROOT/payload/opt/f3d-clip/bin/f3d" "$@"

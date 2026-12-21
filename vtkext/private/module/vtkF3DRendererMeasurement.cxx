@@ -22,16 +22,108 @@
 #include <vtkStaticCellLocator.h>
 #include <vtkStripper.h>
 #include <vtkWeakPointer.h>
+#include <vtk_nlohmannjson.h>
+#include <vtksys/FStream.hxx>
+
+#include VTK_NLOHMANN_JSON(json.hpp)
 
 #include <algorithm>
-#include <fstream>
+#include <cstdint>
+#include <exception>
 #include <map>
 #include <set>
+#include <string>
 
 using namespace F3DMeasurementTools;
 
 namespace
 {
+// Generators written by our own SolidWorks converters, whose coordinates are in mm.
+// The current native converter and the previous sw_to_gltf script must match exactly.
+constexpr char SwConvertGenerator[] = "f3d-clip sw_convert (native OpenSW)";
+constexpr char SwLegacyGenerator[] = "sw_to_gltf (f3d-clip)";
+constexpr std::size_t MaxGltfMetadataBytes = 64 * 1024;
+struct StopGltfParse : std::exception
+{
+};
+// Reads a bounded glTF JSON prefix and stops at the first complete top-level "asset".
+bool ReadGltfGenerator(const char* file, std::string& generator)
+{
+  if (!file || !*file)
+  {
+    return false;
+  }
+  vtksys::ifstream input(file, std::ios::binary);
+  if (!input)
+  {
+    return false;
+  }
+  std::string bytes(MaxGltfMetadataBytes, '\0');
+  input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  bytes.resize(static_cast<std::size_t>(input.gcount()));
+  if (bytes.starts_with("glTF"))
+  {
+    if (bytes.size() < 20)
+    {
+      return false;
+    }
+    auto readU32 = [&](std::size_t at)
+    {
+      std::uint32_t value = 0;
+      for (int i = 3; i >= 0; --i)
+      {
+        value = (value << 8) | static_cast<unsigned char>(bytes[at + i]);
+      }
+      return value;
+    };
+    if (readU32(4) != 2 || readU32(16) != 0x4E4F534A)
+    {
+      return false;
+    }
+    bytes.resize(std::min(bytes.size(), std::size_t(20) + readU32(12)));
+    bytes.erase(0, 20); // Skip the GLB header and JSON chunk header.
+  }
+  bool inAsset = false;
+  bool found = false;
+  auto onEvent = [&](int depth, nlohmann::json::parse_event_t event, nlohmann::json& parsed)
+  {
+    if (depth == 1 && event == nlohmann::json::parse_event_t::key)
+    {
+      inAsset = parsed.is_string() && parsed.get<std::string>() == "asset";
+    }
+    else if (inAsset && depth == 1 && event == nlohmann::json::parse_event_t::object_end)
+    {
+      const auto it = parsed.is_object() ? parsed.find("generator") : parsed.end();
+      if (it != parsed.end() && it->is_string())
+      {
+        generator = it->get<std::string>();
+        found = true;
+      }
+      throw StopGltfParse{};
+    }
+    return true;
+  };
+  try
+  {
+    [[maybe_unused]] const auto parsed =
+      nlohmann::json::parse(bytes.begin(), bytes.end(), onEvent);
+  }
+  catch (const StopGltfParse&)
+  {
+  }
+  catch (const nlohmann::json::exception&)
+  {
+  }
+  return found;
+}
+
+bool IsSwConvertGltf(const char* file)
+{
+  std::string generator;
+  return ReadGltfGenerator(file, generator) &&
+    (generator == SwConvertGenerator || generator == SwLegacyGenerator);
+}
+
 Vec TransformMeasurementPoint(vtkActor* actor, const double p[3])
 {
   const double local[4] = { p[0], p[1], p[2], 1 };
@@ -277,13 +369,11 @@ void vtkF3DRenderer::SetMeasuring(bool active)
       {
         // This generator is our own exporter, whose numeric coordinates are mm.
         // Generic glTF units remain unknown and can be declared in the panel.
+        // VTK does not retain asset.generator, so read it from the file's bounded header.
+        millimeters = false;
         if (const char* file = gltf->GetFileName())
         {
-          std::ifstream input(file, std::ios::binary);
-          char buffer[1024]{};
-          input.read(buffer, 1023);
-          millimeters = std::string(buffer, static_cast<std::size_t>(input.gcount()))
-                          .find("sw_to_gltf (f3d-clip)") != std::string::npos;
+          millimeters = IsSwConvertGltf(file);
         }
       }
       allMillimeters = allMillimeters && millimeters;

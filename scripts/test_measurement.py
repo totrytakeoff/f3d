@@ -6,6 +6,10 @@ import json
 import shutil
 from pathlib import Path
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_sw_conversion import make_fixture
 
 
 def main():
@@ -66,14 +70,12 @@ def main():
                           "measure_pick 300 400", "measure_pick 500 400"],
                          ["中心距：24.000 mm", "P2: 24.000, 0.000, 4.000 [解析圆心]",
                           "几何来源：OCCT 解析圆边"])
-    for name, (commands, expected) in cases.items():
-        model = output / "pair.gltf" if name == "hole-center" else fixture
-        camera = ["--camera-index=0", "--resolution=1600,1000"]
-        if name.startswith("cad-"):
-            model = fixture.with_name("pair.step")
-            camera = ["--resolution=800,800", "--camera-position=12,0,104",
-                      "--camera-focal-point=12,0,4", "--camera-view-up=0,1,0",
-                      "--camera-view-angle=30", "--camera-orthographic=false"]
+    default_camera = ("--camera-index=0", "--resolution=1600,1000")
+    cad_camera = ("--resolution=800,800", "--camera-position=12,0,104",
+                  "--camera-focal-point=12,0,4", "--camera-view-up=0,1,0",
+                  "--camera-view-angle=30", "--camera-orthographic=false")
+
+    def run_case(name, model, commands, expected, camera=default_camera, forbidden=()):
         script = output / (name + ".txt")
         script.write_text("\n".join([*commands, "measure_report"]) + "\n")
         log = output / (name + ".log")
@@ -87,7 +89,81 @@ def main():
         for fragment in expected:
             if fragment not in text:
                 raise AssertionError(f"{name}: missing {fragment!r}; see {log}")
+        for fragment in forbidden:
+            if fragment in text:
+                raise AssertionError(f"{name}: unexpected {fragment!r}; see {log}")
         print(f"PASS {name}", flush=True)
+
+    for name, (commands, expected) in cases.items():
+        model = output / "pair.gltf" if name == "hole-center" else fixture
+        camera = default_camera
+        if name.startswith("cad-"):
+            model = fixture.with_name("pair.step")
+            camera = cad_camera
+        run_case(name, model, commands, expected, camera)
+
+    # Unit detection from glTF generator, using a synthetic SLDPRT converted by the real converter.
+    sw_dir = output / "中文目录"
+    sw_dir.mkdir(parents=True, exist_ok=True)
+    source = sw_dir / "fixture.SLDPRT"
+    make_fixture(source)
+    sw_model = sw_dir / "sw.gltf"
+    subprocess.run([sys.executable, "-B", str(root / "payload/usr/share/f3d-clip/sw_convert.py"),
+                    str(source), str(sw_model), "--mode=auto", "--appearance=0"],
+                   check=True, timeout=60)
+    assert json.loads(sw_model.read_text(encoding="utf-8"))["asset"]["generator"] == (
+        "f3d-clip sw_convert (native OpenSW)")
+    run_case("units-sw-convert",
+             sw_model,
+             ["measure_mode distance", "measure_point 0 0 0", "measure_point 3 4 0"],
+             ["距离：5.000 mm", "输入单位：mm"])
+    run_case("units-user-override",
+             sw_model,
+             ["measure_units cm", "measure_mode distance",
+              "measure_point 0 0 0", "measure_point 3 4 0"],
+             ["距离：5.000 cm", "输入单位：cm"], forbidden=["5.000 mm"])
+
+    base_gltf = fixture.read_text()
+
+    legacy_dir = output / "legacy"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(fixture.with_suffix(".bin"), legacy_dir / "fixture.bin")
+    legacy = json.loads(base_gltf)
+    legacy["asset"]["generator"] = "sw_to_gltf (f3d-clip)"
+    legacy["buffers"][0]["uri"] = "fixture.bin"
+    legacy_path = legacy_dir / "fixture.gltf"
+    legacy_path.write_text(json.dumps(legacy))
+    run_case("units-legacy-generator",
+             legacy_path,
+             ["measure_mode distance", "measure_point 0 0 0", "measure_point 3 4 0"],
+             ["距离：5.000 mm", "输入单位：mm"])
+
+    run_case("units-plain-gltf",
+             fixture,
+             ["measure_mode distance", "measure_point 0 0 0", "measure_point 3 4 0"],
+             ["距离：5.000 模型单位", "输入单位：模型单位"], forbidden=["5.000 mm"])
+
+    misleading_dir = output / "misleading"
+    misleading_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(fixture.with_suffix(".bin"), misleading_dir / "fixture.bin")
+    misleading = json.loads(base_gltf)
+    misleading["nodes"] = [
+        {"name": "f3d-clip sw_convert (native OpenSW)"},
+        {"name": "sw_to_gltf (f3d-clip)"},
+    ] + misleading["nodes"]
+    misleading["scenes"][0]["nodes"] = [0, 1] + [
+        index + 2 for index in misleading["scenes"][0]["nodes"]]
+    misleading["asset"]["generator"] = "f3d-clip sw_convert (native OpenSW) extra"
+    misleading["buffers"][0]["uri"] = "fixture.bin"
+    # Put the misleading node names before "asset" so a raw substring scan would match.
+    ordered = {"nodes": misleading.pop("nodes"), "asset": misleading.pop("asset")}
+    ordered.update(misleading)
+    misleading_path = misleading_dir / "sw.gltf"
+    misleading_path.write_text(json.dumps(ordered))
+    run_case("units-misleading-gltf",
+             misleading_path,
+             ["measure_mode distance", "measure_point 0 0 0", "measure_point 3 4 0"],
+             ["距离：5.000 模型单位", "输入单位：模型单位"], forbidden=["5.000 mm"])
 
 
 if __name__ == "__main__":

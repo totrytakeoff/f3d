@@ -116,6 +116,20 @@ key.update(converter.read_bytes())
 app_mod = converter.with_name("sw_appearance.py")
 if app_mod.is_file():
     key.update(app_mod.read_bytes())
+try:
+    script_dir = converter.resolve().parent
+    if len(script_dir.parents) >= 3:
+        root = script_dir.parents[2]
+        for native in (root / "opt" / "f3d-clip" / "bin" / "libf3d_sw_mesh.so",
+                       root / "usr" / "bin" / "libf3d_sw_mesh.so"):
+            try:
+                if native.is_file():
+                    key.update(native.read_bytes())
+                    break
+            except OSError:
+                continue
+except OSError:
+    pass
 key.update(mode.encode())
 key.update(appearance.encode())
 print(key.hexdigest())

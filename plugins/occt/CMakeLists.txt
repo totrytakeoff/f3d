@@ -159,3 +159,21 @@ else()
   target_link_libraries(f3d-step-tess PRIVATE TKDESTEP TKMesh TKBRep TKTopAlgo TKernel)
 endif()
 install(TARGETS f3d-step-tess RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+
+add_library(f3d-sw-mesh SHARED "${CMAKE_CURRENT_SOURCE_DIR}/f3d_sw_mesh.cxx")
+set_target_properties(f3d-sw-mesh PROPERTIES
+  CXX_STANDARD 17
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF
+  OUTPUT_NAME "f3d_sw_mesh"
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON)
+if(MSVC)
+  target_compile_options(f3d-sw-mesh PRIVATE /W4 /permissive-)
+else()
+  target_compile_options(f3d-sw-mesh PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+# Keep the helper beside f3d-step-tess in the trusted tool directory on all platforms.
+install(TARGETS f3d-sw-mesh
+  RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+  LIBRARY DESTINATION "${CMAKE_INSTALL_BINDIR}")

@@ -172,7 +172,7 @@ jobs:
           if ($plugin.type -ne "STATIC" -or $plugin.readers.name -notcontains "STEP") {
             throw "The installed OCCT plugin must include the static STEP reader"
           }
-          foreach ($file in @("f3d.exe", "f3d.dll", "vtkext.dll", "f3d-step-tess.exe")) {
+          foreach ($file in @("f3d.exe", "f3d.dll", "vtkext.dll", "f3d-step-tess.exe", "f3d_sw_mesh.dll")) {
             if (!(Test-Path -PathType Leaf (Join-Path $bin $file))) { throw "Missing $file" }
           }
 
@@ -200,7 +200,25 @@ jobs:
           # Exercise the shipped interpreter and DLL search paths before archiving.
           & "$bin\f3d-step-tess.exe" "source\packaging\ubuntu\fixture.stp" "test.bin"
           if ($LASTEXITCODE -ne 0 -or (Get-Item test.bin).Length -le 4) { throw "STEP tessellation failed" }
-          & "$root\python\python.exe" -X utf8 -B -c "from pathlib import Path; import f3d_clip_win as app; p = app.convert_sw(Path('fixture.SLDPRT').resolve(), 'auto', '1'); assert p.with_suffix('.bin').stat().st_size > 0"
+          $swSmoke = @'
+          import struct
+          from pathlib import Path
+          import f3d_clip_win as app
+          import sw_convert
+
+          p = app.convert_sw(Path("fixture.SLDPRT").resolve(), "auto", "1")
+          assert p.with_suffix(".bin").stat().st_size > 0
+          assert Path(sw_convert.__file__).resolve().parent == app.SHARE.resolve()
+          assert sw_convert.native_mesh_enabled(), "installed sw_convert did not load f3d_sw_mesh.dll"
+          data = b"".join(struct.pack("<3f", float(i), float(i) + 0.25, -float(i)) for i in range(7))
+          table = type("Table", (), {"descriptors": [None, (0, 7)], "lengths": [4, 3]})()
+          mesh = sw_convert.tables_to_indexed_mesh(data, [table])
+          assert mesh is not None
+          vertices, indices = mesh
+          assert list(indices) == [0, 1, 2, 1, 3, 2, 4, 5, 6], list(indices)
+          assert len(vertices) == 21
+          '@
+          & "$root\python\python.exe" -X utf8 -B -c $swSmoke
           if ($LASTEXITCODE -ne 0) { throw "SW conversion failed" }
 
           # Exercise the C++ loader with no graphics context or launcher pre-conversion.

@@ -13,6 +13,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 import json
 import math
+from operator import index as _index
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -279,8 +280,8 @@ def chunk_tables(data, entries):
             yield entry, tables
 
 
-def tables_to_indexed_mesh(data, tables):
-    """Convert display_mesh triangle strips to compact (vertices_gltf_flat, indices) arrays."""
+def _tables_to_indexed_mesh_python(data, tables):
+    """Pure-Python reference: display_mesh triangle strips -> glTF mesh arrays."""
     verts = []
     indices = []
     with memoryview(data) as view:
@@ -313,6 +314,197 @@ def tables_to_indexed_mesh(data, tables):
         return None
     # Retain double precision for accessor bounds without keeping millions of Python objects.
     return array("d", verts), array("I", indices)
+
+
+_NATIVE_MESH_ABI = 1
+_NATIVE_MESH_FALLBACK = object()
+_NATIVE_MESH_STATE = None
+
+
+def _native_mesh_library_path():
+    """Resolve the optional helper only from fixed trusted application directories."""
+    if os.environ.get("SWVIEW_NATIVE_MESH", "1") == "0":
+        return None
+    if sys.byteorder != "little":
+        return None
+    if array("d").itemsize != 8 or array("I").itemsize != 4:
+        return None
+    try:
+        script_dir = Path(__file__).resolve().parent
+    except OSError:
+        return None
+    candidates = []
+    if os.name == "nt":
+        if len(script_dir.parents) < 2:
+            return None
+        root = script_dir.parents[1]
+        candidates.append((root / "bin" / "f3d_sw_mesh.dll", root))
+    elif sys.platform.startswith("linux"):
+        if len(script_dir.parents) < 3:
+            return None
+        root = script_dir.parents[2]
+        candidates.append((root / "opt" / "f3d-clip" / "bin" / "libf3d_sw_mesh.so", root))
+        candidates.append((root / "usr" / "bin" / "libf3d_sw_mesh.so", root))
+    else:
+        return None
+    for candidate, trusted_root in candidates:
+        try:
+            if not candidate.is_file():
+                continue
+            resolved = candidate.resolve(strict=True)
+            base = trusted_root.resolve(strict=True)
+            resolved.relative_to(base)
+        except (OSError, ValueError):
+            continue
+        return resolved
+    return None
+
+
+def _load_native_mesh_library():
+    path = _native_mesh_library_path()
+    if path is None:
+        return False
+    try:
+        import ctypes
+
+        class Table(ctypes.Structure):
+            _fields_ = [
+                ("offset", ctypes.c_uint64),
+                ("vertex_count", ctypes.c_uint64),
+                ("lengths_offset", ctypes.c_uint64),
+                ("length_count", ctypes.c_uint64),
+            ]
+
+        lib = ctypes.CDLL(str(path))
+        lib.f3d_sw_mesh_abi_version.argtypes = []
+        lib.f3d_sw_mesh_abi_version.restype = ctypes.c_uint32
+        if lib.f3d_sw_mesh_abi_version() != _NATIVE_MESH_ABI:
+            return False
+        lib.f3d_sw_mesh_measure.argtypes = [
+            ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(Table), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_int64), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64),
+        ]
+        lib.f3d_sw_mesh_measure.restype = ctypes.c_int32
+        lib.f3d_sw_mesh_fill.argtypes = [
+            ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(Table), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_int64), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
+        ]
+        lib.f3d_sw_mesh_fill.restype = ctypes.c_int32
+    except (ImportError, OSError, AttributeError, TypeError, ValueError):
+        return False
+    return lib, Table
+
+
+def _native_mesh_runtime():
+    global _NATIVE_MESH_STATE
+    if os.environ.get("SWVIEW_NATIVE_MESH", "1") == "0":
+        return None
+    if _NATIVE_MESH_STATE is None:
+        loaded = _load_native_mesh_library()
+        _NATIVE_MESH_STATE = loaded if loaded else False
+    return _NATIVE_MESH_STATE or None
+
+
+def native_mesh_enabled():
+    """True when the installed native helper was loaded and is eligible for use."""
+    return _native_mesh_runtime() is not None
+
+
+def _tables_to_indexed_mesh_native(runtime, data, tables):
+    try:
+        import ctypes
+    except ImportError:
+        return _NATIVE_MESH_FALLBACK
+
+    lib, table_type = runtime
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        return _NATIVE_MESH_FALLBACK
+    if not isinstance(data, bytes):
+        try:
+            data = bytes(data)
+        except Exception:
+            return _NATIVE_MESH_FALLBACK
+    try:
+        table_list = list(tables)
+        table_array = (table_type * len(table_list))()
+        lengths = array("q")
+        for position, table in enumerate(table_list):
+            offset, vertex_count = table.descriptors[1]
+            offset = _index(offset)
+            vertex_count = _index(vertex_count)
+            if not (0 <= offset <= 0xFFFFFFFFFFFFFFFF):
+                return _NATIVE_MESH_FALLBACK
+            if not (0 <= vertex_count <= 0xFFFFFFFFFFFFFFFF):
+                return _NATIVE_MESH_FALLBACK
+            lengths_start = len(lengths)
+            for length in table.lengths:
+                length = _index(length)
+                if not (-0x8000000000000000 <= length <= 0x7FFFFFFFFFFFFFFF):
+                    return _NATIVE_MESH_FALLBACK
+                lengths.append(length)
+            item = table_array[position]
+            item.offset = offset
+            item.vertex_count = vertex_count
+            item.lengths_offset = lengths_start
+            item.length_count = len(lengths) - lengths_start
+    except Exception:
+        return _NATIVE_MESH_FALLBACK
+
+    data_length = len(data)
+    data_buffer = ctypes.c_char_p(data)
+    data_pointer = ctypes.cast(data_buffer, ctypes.c_void_p)
+    tables_pointer = table_array if table_list else None
+    lengths_pointer = None
+    if lengths:
+        lengths_pointer = ctypes.cast(
+            ctypes.c_void_p(lengths.buffer_info()[0]), ctypes.POINTER(ctypes.c_int64))
+    try:
+        needed_vertices = ctypes.c_uint64()
+        needed_indices = ctypes.c_uint64()
+        status = lib.f3d_sw_mesh_measure(
+            data_pointer, data_length, tables_pointer, len(table_list),
+            lengths_pointer, len(lengths),
+            ctypes.byref(needed_vertices), ctypes.byref(needed_indices))
+        if status != 0:
+            return _NATIVE_MESH_FALLBACK
+        if needed_indices.value == 0:
+            return None
+        count_vertices = needed_vertices.value
+        count_indices = needed_indices.value
+        if count_vertices > sys.maxsize or count_indices > sys.maxsize:
+            return _NATIVE_MESH_FALLBACK
+        vertices = array("d", [0.0]) * count_vertices
+        indices = array("I", [0]) * count_indices
+        vertices_pointer = ctypes.cast(
+            ctypes.c_void_p(vertices.buffer_info()[0]), ctypes.POINTER(ctypes.c_double))
+        indices_pointer = ctypes.cast(
+            ctypes.c_void_p(indices.buffer_info()[0]), ctypes.POINTER(ctypes.c_uint32))
+        status = lib.f3d_sw_mesh_fill(
+            data_pointer, data_length, tables_pointer, len(table_list),
+            lengths_pointer, len(lengths),
+            vertices_pointer, count_vertices, indices_pointer, count_indices)
+    except (OSError, ValueError, OverflowError, MemoryError):
+        return _NATIVE_MESH_FALLBACK
+    if status == 2:
+        return None
+    if status != 0:
+        return _NATIVE_MESH_FALLBACK
+    return vertices, indices
+
+
+def tables_to_indexed_mesh(data, tables):
+    """Convert display_mesh triangle strips to compact (vertices_gltf_flat, indices) arrays."""
+    runtime = _native_mesh_runtime()
+    if runtime is not None:
+        if not isinstance(tables, (list, tuple)):
+            tables = list(tables)
+        result = _tables_to_indexed_mesh_native(runtime, data, tables)
+        if result is not _NATIVE_MESH_FALLBACK:
+            return result
+    return _tables_to_indexed_mesh_python(data, tables)
 
 
 def read_chunk(source, name):

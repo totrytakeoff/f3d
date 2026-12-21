@@ -72,6 +72,12 @@ def scene_key(source: Path, converter: Path, mode: str, appearance: str) -> str:
     app_mod = converter.with_name("sw_appearance.py")
     if app_mod.is_file():
         digest.update(app_mod.read_bytes())
+    native_lib = BIN / "f3d_sw_mesh.dll"
+    try:
+        if native_lib.is_file():
+            digest.update(native_lib.read_bytes())
+    except OSError:
+        pass
     digest.update(mode.encode())
     digest.update(appearance.encode())
     return digest.hexdigest()

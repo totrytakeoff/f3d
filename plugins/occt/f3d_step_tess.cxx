@@ -1,5 +1,6 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepTools_WireExplorer.hxx>
 #include <BRep_Tool.hxx>
 #include <Poly_Triangulation.hxx>
 #include <STEPControl_Reader.hxx>
@@ -14,10 +15,13 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TopoDS_Wire.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -79,6 +83,163 @@ void CollectFaces(const TopoDS_Shape& shape, BodyMesh& out)
   }
 }
 
+bool AppendCircleRow(const gp_Circ& circle, BodyMesh& out)
+{
+  const double radius = circle.Radius();
+  if (!std::isfinite(radius) || radius <= 0.0)
+  {
+    return false;
+  }
+  const gp_Pnt c = circle.Location();
+  const gp_Pnt u = c.Translated(gp_Vec(circle.XAxis().Direction()) * radius);
+  const gp_Pnt v = c.Translated(gp_Vec(circle.YAxis().Direction()) * radius);
+  const std::array<double, 9> row = { c.X(), c.Y(), c.Z(), u.X(), u.Y(), u.Z(), v.X(), v.Y(),
+    v.Z() };
+  for (const double value : row)
+  {
+    if (!std::isfinite(value))
+    {
+      return false;
+    }
+  }
+  out.Circles.push_back(row);
+  return true;
+}
+
+bool IsFinite(double x, double y, double z)
+{
+  return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
+}
+
+bool TryAppendSegmentedCircle(
+  const TopoDS_Wire& wire, TopTools_IndexedMapOfShape& usedEdges, BodyMesh& out)
+{
+  constexpr double kTwoPi = 2.0 * 3.14159265358979323846;
+  constexpr double kAngleTol = 1e-6;
+  if (!BRep_Tool::IsClosed(wire))
+  {
+    return false;
+  }
+  int totalEdges = 0;
+  for (TopExp_Explorer exp(wire, TopAbs_EDGE); exp.More(); exp.Next())
+  {
+    ++totalEdges;
+  }
+  if (totalEdges < 2)
+  {
+    return false;
+  }
+
+  std::vector<TopoDS_Edge> edges;
+  std::vector<TopoDS_Vertex> starts;
+  TopTools_IndexedMapOfShape seen;
+  for (BRepTools_WireExplorer we(wire); we.More(); we.Next())
+  {
+    const TopoDS_Edge& edge = we.Current();
+    const TopoDS_Vertex start = we.CurrentVertex();
+    if (edge.IsNull() || start.IsNull() || seen.FindIndex(edge) != 0 ||
+      usedEdges.FindIndex(edge) != 0)
+    {
+      return false;
+    }
+    seen.Add(edge);
+    edges.push_back(edge);
+    starts.push_back(start);
+  }
+  if (static_cast<int>(edges.size()) != totalEdges)
+  {
+    return false;
+  }
+
+  bool haveCircle = false;
+  gp_Circ reference;
+  gp_Dir normal0;
+  double tol = 0.0;
+  double totalSpan = 0.0;
+  for (size_t i = 0; i < edges.size(); ++i)
+  {
+    const TopoDS_Edge& edge = edges[i];
+    const TopoDS_Vertex& start = starts[i];
+    const TopoDS_Vertex& end = starts[(i + 1) % edges.size()];
+    const TopAbs_Orientation orientation = edge.Orientation();
+    if (BRep_Tool::Degenerated(edge) ||
+      (orientation != TopAbs_FORWARD && orientation != TopAbs_REVERSED))
+    {
+      return false;
+    }
+    const bool forward = orientation == TopAbs_FORWARD;
+    const TopoDS_Vertex firstV = TopExp::FirstVertex(edge, Standard_True);
+    const TopoDS_Vertex lastV = TopExp::LastVertex(edge, Standard_True);
+    if (firstV.IsNull() || lastV.IsNull() || firstV.IsSame(lastV) || !firstV.IsSame(start) ||
+      !lastV.IsSame(end))
+    {
+      return false;
+    }
+
+    BRepAdaptor_Curve curve(edge);
+    if (curve.GetType() != GeomAbs_Circle)
+    {
+      return false;
+    }
+    const double first = curve.FirstParameter();
+    const double last = curve.LastParameter();
+    const double span = last - first;
+    if (!std::isfinite(first) || !std::isfinite(last) || !(span > kAngleTol) ||
+      !(span < kTwoPi - kAngleTol))
+    {
+      return false;
+    }
+    const gp_Circ circle = curve.Circle();
+    const gp_Pnt center = circle.Location();
+    const double radius = circle.Radius();
+    const gp_Dir axis = circle.Axis().Direction();
+    if (!std::isfinite(radius) || radius <= 0.0 || !IsFinite(center.X(), center.Y(), center.Z()) ||
+      !IsFinite(axis.X(), axis.Y(), axis.Z()))
+    {
+      return false;
+    }
+    gp_Dir normal = axis;
+    if (!forward)
+    {
+      normal.Reverse();
+    }
+    if (!haveCircle)
+    {
+      reference = circle;
+      normal0 = normal;
+      tol = 1e-7 * std::max(1.0, radius);
+      haveCircle = true;
+    }
+    else if (!(center.Distance(reference.Location()) <= tol) ||
+      !(std::abs(radius - reference.Radius()) <= tol) || !normal.IsEqual(normal0, 1e-7))
+    {
+      return false;
+    }
+    const gp_Pnt pStart = curve.Value(forward ? first : last);
+    const gp_Pnt pEnd = curve.Value(forward ? last : first);
+    if (!(pStart.Distance(BRep_Tool::Pnt(start)) <= tol) ||
+      !(pEnd.Distance(BRep_Tool::Pnt(end)) <= tol))
+    {
+      return false;
+    }
+    totalSpan += span;
+    if (!(totalSpan <= kTwoPi + kAngleTol))
+    {
+      return false;
+    }
+  }
+  if (!haveCircle || !(std::abs(totalSpan - kTwoPi) <= kAngleTol) ||
+    !AppendCircleRow(reference, out))
+  {
+    return false;
+  }
+  for (const TopoDS_Edge& edge : edges)
+  {
+    usedEdges.Add(edge);
+  }
+  return true;
+}
+
 void CollectCircles(const TopoDS_Shape& shape, BodyMesh& out)
 {
   const double twoPi = 2.0 * std::acos(-1.0);
@@ -100,39 +261,32 @@ void CollectCircles(const TopoDS_Shape& shape, BodyMesh& out)
       }
       const double first = curve.FirstParameter();
       const double last = curve.LastParameter();
-      if (!std::isfinite(first) || !std::isfinite(last) ||
-        std::abs(last - first - twoPi) > 1e-9)
+      if (!std::isfinite(first) || !std::isfinite(last) || std::abs(last - first - twoPi) > 1e-9)
       {
         continue;
       }
       const gp_Circ circle = curve.Circle();
-      const double radius = circle.Radius();
-      if (!std::isfinite(radius) || radius <= 0.0)
-      {
-        continue;
-      }
-      const gp_Pnt c = circle.Location();
-      const gp_Pnt u = c.Translated(gp_Vec(circle.XAxis().Direction()) * radius);
-      const gp_Pnt v = c.Translated(gp_Vec(circle.YAxis().Direction()) * radius);
-      const std::array<double, 9> row = { c.X(), c.Y(), c.Z(), u.X(), u.Y(), u.Z(), v.X(),
-        v.Y(), v.Z() };
-      bool finite = true;
-      for (const double value : row)
-      {
-        if (!std::isfinite(value))
-        {
-          finite = false;
-          break;
-        }
-      }
-      if (finite)
-      {
-        out.Circles.push_back(row);
-      }
+      AppendCircleRow(circle, out);
     }
     catch (const Standard_Failure&)
     {
       // Some imported edges only expose a p-curve. Mesh fallback, no circle metadata.
+    }
+  }
+
+  // Adjacent faces can share a wire or reference the same set of arcs in different wires.
+  TopTools_IndexedMapOfShape usedEdges;
+  TopTools_IndexedMapOfShape wires;
+  TopExp::MapShapes(shape, TopAbs_WIRE, wires);
+  for (int i = 1; i <= wires.Extent(); ++i)
+  {
+    try
+    {
+      TryAppendSegmentedCircle(TopoDS::Wire(wires(i)), usedEdges, out);
+    }
+    catch (const Standard_Failure&)
+    {
+      // Unreadable topology only drops optional metadata, never the display mesh.
     }
   }
 }

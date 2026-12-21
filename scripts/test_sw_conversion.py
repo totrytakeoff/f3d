@@ -112,6 +112,131 @@ def export_step_gltf(step_path, target_gltf, tess_bin):
     return json.loads(target_gltf.read_text(encoding="utf-8"))
 
 
+def write_planar_step(path, vertices, edges, faces):
+    """Write a small STEP shell of planar z=0 faces for circle topology tests."""
+    def num(value):
+        return repr(float(value))
+
+    entities = {}
+    next_id = [100]
+
+    def put(text):
+        entity_id = next_id[0]
+        next_id[0] += 1
+        entities[entity_id] = text
+        return entity_id
+
+    vertex_ids = {}
+    edge_ids = {}
+    point_of = {}
+
+    def vertex(name):
+        if name not in vertex_ids:
+            pid = put(f"CARTESIAN_POINT('',({num(vertices[name][0])},"
+                      f"{num(vertices[name][1])},{num(vertices[name][2])}))")
+            vertex_ids[name] = put(f"VERTEX_POINT('',#{pid})")
+            point_of[name] = pid
+        return vertex_ids[name]
+
+    def edge(name):
+        if name in edge_ids:
+            return edge_ids[name]
+        spec = edges[name]
+        if spec[0] == "line":
+            _, v1, v2 = spec
+            id1, id2 = vertex(v1), vertex(v2)
+            dx = vertices[v2][0] - vertices[v1][0]
+            dy = vertices[v2][1] - vertices[v1][1]
+            dz = vertices[v2][2] - vertices[v1][2]
+            length = math.sqrt(dx * dx + dy * dy + dz * dz)
+            direction = put(f"DIRECTION('',({num(dx / length)},"
+                            f"{num(dy / length)},{num(dz / length)}))")
+            vector = put(f"VECTOR('',#{direction},1.)")
+            line = put(f"LINE('',#{point_of[v1]},#{vector})")
+            curve = line
+        else:
+            _, v1, v2, cx, cy, radius, axis = spec
+            id1, id2 = vertex(v1), vertex(v2)
+            center = put(f"CARTESIAN_POINT('',({num(cx)},{num(cy)},0.))")
+            zdir = put(f"DIRECTION('',(0.,0.,{num(axis)}))")
+            xdir = put("DIRECTION('',(1.,0.,0.))")
+            placement = put(f"AXIS2_PLACEMENT_3D('',#{center},#{zdir},#{xdir})")
+            curve = put(f"CIRCLE('',#{placement},{num(radius)})")
+        edge_ids[name] = put(f"EDGE_CURVE('',#{id1},#{id2},#{curve},.T.)")
+        return edge_ids[name]
+
+    face_ids = []
+    for loop in faces:
+        oriented = []
+        for name, forward in loop:
+            ori = ".T." if forward else ".F."
+            oriented.append(put(f"ORIENTED_EDGE('',*,*,#{edge(name)},{ori})"))
+        refs = ",".join(f"#{i}" for i in oriented)
+        loop_id = put(f"EDGE_LOOP('',({refs}))")
+        bound = put(f"FACE_OUTER_BOUND('',#{loop_id},.T.)")
+        face_ids.append(put(f"ADVANCED_FACE('',(#{bound}),#16,.T.)"))
+
+    face_refs = ",".join(f"#{i}" for i in face_ids)
+    entities.update({
+        1: "APPLICATION_PROTOCOL_DEFINITION('international standard',"
+           "'automotive_design',2000,#2)",
+        2: "APPLICATION_CONTEXT('core data for mechanical design processes')",
+        3: "SHAPE_DEFINITION_REPRESENTATION(#4,#10)",
+        4: "PRODUCT_DEFINITION_SHAPE('','',#5)",
+        5: "PRODUCT_DEFINITION('design','',#6,#9)",
+        6: "PRODUCT_DEFINITION_FORMATION('','',#7)",
+        7: "PRODUCT('Open CASCADE STEP translator 7.9 1',"
+           "'Open CASCADE STEP translator 7.9 1','',(#8))",
+        8: "PRODUCT_CONTEXT('',#2,'mechanical')",
+        9: "PRODUCT_DEFINITION_CONTEXT('part definition',#2,'design')",
+        10: "MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#11,#17),#90)",
+        11: "AXIS2_PLACEMENT_3D('',#12,#13,#14)",
+        12: "CARTESIAN_POINT('',(0.,0.,0.))",
+        13: "DIRECTION('',(0.,0.,1.))",
+        14: "DIRECTION('',(1.,0.,0.))",
+        15: "AXIS2_PLACEMENT_3D('',#12,#13,#14)",
+        16: "PLANE('',#15)",
+        17: "SHELL_BASED_SURFACE_MODEL('',(#18))",
+        18: f"OPEN_SHELL('',({face_refs}))",
+        90: "( GEOMETRIC_REPRESENTATION_CONTEXT(3)"
+            " GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#93))"
+            " GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#92,#94))"
+            " REPRESENTATION_CONTEXT('Context #1',"
+            "'3D Context with UNIT and UNCERTAINTY') )",
+        91: "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )",
+        92: "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )",
+        93: "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#91,"
+            "'distance_accuracy_value','confusion accuracy')",
+        94: "( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() )",
+    })
+    body = "\n".join(f"#{i} = {text};" for i, text in sorted(entities.items()))
+    path.write_text(
+        "ISO-10303-21;\n"
+        "HEADER;\n"
+        "FILE_DESCRIPTION(('Open CASCADE Model'),'2;1');\n"
+        "FILE_NAME('Open CASCADE Shape Model','2026-12-21T00:00:00',('Author'),"
+        "('Open CASCADE'),'Open CASCADE STEP processor 7.9','Open CASCADE 7.9',"
+        "'Unknown');\n"
+        "FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\n"
+        "ENDSEC;\n"
+        "DATA;\n"
+        f"{body}\n"
+        "ENDSEC;\n"
+        "END-ISO-10303-21;\n",
+        encoding="utf-8")
+
+
+RECT_VERTICES = {
+    "r0": (-6.0, -5.0, 0.0), "r1": (8.0, -5.0, 0.0),
+    "r2": (8.0, 6.0, 0.0), "r3": (-6.0, 6.0, 0.0),
+}
+RECT_EDGES = {
+    "bottom": ("line", "r0", "r1"), "right": ("line", "r1", "r2"),
+    "top": ("line", "r2", "r3"), "left": ("line", "r3", "r0"),
+}
+RECT_FACE = [("bottom", True), ("right", True), ("top", True), ("left", True)]
+
+
 class ConversionTests(unittest.TestCase):
     def test_display(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -367,6 +492,115 @@ class ConversionTests(unittest.TestCase):
             for got, want in zip(bounds, ((-10.0, 10.0), (14.0, 34.0))):
                 self.assertAlmostEqual(got[0], want[0], delta=0.25)
                 self.assertAlmostEqual(got[1], want[1], delta=0.25)
+
+    def test_tess_segmented_circle(self):
+        tess_bin = find_tess_binary()
+        if tess_bin is None:
+            self.skipTest("f3d-step-tess build unavailable")
+        vertices = {
+            **RECT_VERTICES,
+            "a": (4.0, 3.0, 0.0), "b": (1.0, 3.0, 0.0),
+            "s": (-1.25, 0.0, 0.0),
+        }
+        edges = {
+            **RECT_EDGES,
+            "upper": ("circle", "a", "b", 2.5, 3.0, 1.5, 1.0),
+            "lower": ("circle", "b", "a", 2.5, 3.0, 1.5, 1.0),
+            "single": ("circle", "s", "s", -2.0, 0.0, 0.75, 1.0),
+        }
+        faces = [
+            RECT_FACE,
+            [("upper", True), ("lower", True)],
+            [("single", True)],
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            step = tmp / "segmented.step"
+            out_bin = tmp / "segmented.bin"
+            write_planar_step(step, vertices, edges, faces)
+            proc = subprocess.run(
+                [str(tess_bin), str(step), str(out_bin)],
+                capture_output=True, text=True, check=False, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            bodies = read_tess_bin(out_bin)
+            self.assertEqual(len(bodies), 1)
+            body_verts, body_indices, circles = bodies[0]
+            self.assertTrue(body_verts and body_indices and circles)
+            # Two half arcs form one circle; the native single-edge circle appears once.
+            self.assertEqual(len(circles), 2)
+            found = []
+            for row in circles:
+                center = row[0:3]
+                du = [row[3 + k] - center[k] for k in range(3)]
+                dv = [row[6 + k] - center[k] for k in range(3)]
+                ru = math.sqrt(sum(x * x for x in du))
+                rv = math.sqrt(sum(x * x for x in dv))
+                self.assertAlmostEqual(ru, rv, places=6)
+                self.assertLess(abs(sum(x * y for x, y in zip(du, dv))), 1e-6 * ru * rv)
+                found.append((round(ru, 6), tuple(round(x, 6) for x in center)))
+            # read_tess_bin applies the OCCT Z-up -> glTF Y-up swizzle (x, z, -y).
+            self.assertEqual(sorted(found), sorted([
+                (0.75, (-2.0, 0.0, 0.0)),
+                (1.5, (2.5, 0.0, -3.0)),
+            ]))
+
+    def test_tess_arc_rejections(self):
+        tess_bin = find_tess_binary()
+        if tess_bin is None:
+            self.skipTest("f3d-step-tess build unavailable")
+        cases = {
+            "open-arc": (
+                {"a": (1.0, 0.0, 0.0), "b": (0.0, -1.0, 0.0)},
+                {"arc": ("circle", "a", "b", 0.0, 0.0, 1.0, 1.0)},
+                [[("arc", True)]],
+            ),
+            "different-centers": (
+                {"a": (1.0, 0.0, 0.0), "b": (-1.0, 0.0, 0.0)},
+                {
+                    "arc1": ("circle", "a", "b", 0.0, 0.0, 1.0, 1.0),
+                    "arc2": ("circle", "b", "a", 0.0, 0.5,
+                             math.hypot(1.0, 0.5), 1.0),
+                },
+                [[("arc1", True), ("arc2", True)]],
+            ),
+            "duplicate-half": (
+                {"a": (1.0, 0.0, 0.0), "b": (-1.0, 0.0, 0.0)},
+                {
+                    "upper": ("circle", "a", "b", 0.0, 0.0, 1.0, 1.0),
+                    "same-reversed": ("circle", "b", "a", 0.0, 0.0, 1.0, -1.0),
+                },
+                [[("upper", True), ("same-reversed", True)]],
+            ),
+            "repeated-edge": (
+                {"a": (1.0, 0.0, 0.0), "b": (-1.0, 0.0, 0.0)},
+                {"upper": ("circle", "a", "b", 0.0, 0.0, 1.0, 1.0)},
+                [[("upper", True), ("upper", False)]],
+            ),
+            "line-in-wire": (
+                {"a": (1.0, 0.0, 0.0), "b": (-1.0, 0.0, 0.0)},
+                {
+                    "upper": ("circle", "a", "b", 0.0, 0.0, 1.0, 1.0),
+                    "chord": ("line", "b", "a"),
+                },
+                [[("upper", True), ("chord", True)]],
+            ),
+        }
+        for name, (vertices, edges, faces) in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                step = tmp / f"{name}.step"
+                out_bin = tmp / f"{name}.bin"
+                write_planar_step(
+                    step, {**RECT_VERTICES, **vertices}, {**RECT_EDGES, **edges},
+                    [RECT_FACE, *faces])
+                proc = subprocess.run(
+                    [str(tess_bin), str(step), str(out_bin)],
+                    capture_output=True, text=True, check=False, timeout=60)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                bodies = read_tess_bin(out_bin)
+                self.assertTrue(bodies and bodies[0][0] and bodies[0][1])
+                rows = [row for body in bodies if body[2] for row in body[2]]
+                self.assertEqual(rows, [])
 
     def test_local_samples(self):
         fixtures = ROOT / "validation/ubuntu-packages"

@@ -143,3 +143,9 @@ Linux 开发版按世界包围盒筛选拾取对象，在精确射线未命中�
 ### 放大查看装配细节
 
 Linux 开发版在大场景明显放大时按相机视锥排除画面外的静态网格。原 CAD、树、拾取和反射列表保留。环境变量 `F3D_CAD_CULL=0` 关闭，`F3D_CAD_CULL=1` 用于诊断，默认自动决定。EGA 1280×800 深度放大时关闭与自动的平均每帧渲染调用为 35.83 和 25.87 毫秒，详见[对照测试](agent_context/tasks/task007/review.md)。Windows win3 尚未包含此项。
+
+## 开发分支的 SolidWorks 圆边测量（2026-12-21）
+
+- 直接打开 SLDPRT 时，内置转换器的网格和实体输出都按毫米初始化。普通 glTF 继续使用模型单位，用户仍可指定单位。见[单位回归](agent_context/tasks/task008/review.md)。
+- 实体转换保留单条完整圆边及符合条件的分段闭合圆，按对应网格片段和实例位姿测量。显示网格仍可拟合圆，结果中的几何来源可区分两者。参见[测量操作](MEASUREMENT.md)、[格式验证](agent_context/tasks/task009/review.md)和[实例回归](agent_context/tasks/task010/review.md)。
+- 真实 OLE 零件的四个孔在上下表面共有 8 个解析圆。相同视角点选两个孔得到直径 2.500 mm、中心距 36.000 mm。另一件仅有开弧，未命中解析圆。两件的显示网格与改动前完全一致。样件来自 LocalBodies 快照，尚未对照 SolidWorks 原始最终状态。见[分段圆边验收](agent_context/tasks/task011/review.md)。

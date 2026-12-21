@@ -2,9 +2,17 @@
 
 更新于 2026-12-21。正式开发目录为 `/home/myself/workspace/f3d`，分支为 `development`。项目名称待定，当前沿用 f3d-clip 的命令和包名，上游版本为 4.0.1，当前包修订为 6。
 
+## 当前 Windows 测试包与源码差异
+
+[下载 Windows 4.0.1-7-win4](https://github.com/totrytakeoff/f3d/actions/runs/50781278122/artifacts/17428918427) · [构建记录](https://github.com/totrytakeoff/f3d/actions/runs/50781278122) · 独立打包分支提交 `6f5ecf7`。本机留档位于 `dist/windows-50781278122/`，内部 ZIP 的 SHA-256 为 `efb26df2bf248fa193325e1b6855b530844e8debacbf479441467fc2fd43a499`。
+
+- Windows 2022 编译、便携包组装、双孔 STEP 经随包工具转换和无渲染加载均通过。win4 包含应用内打开、后台取消和重试、装配加速、放大视图筛选、SW 毫米识别及实体转换的圆边直径与两孔中心距。更新实体转换程序会刷新相关缓存。
+- 本机 Wine 与 Xvfb 实测中文路径启动、Esc 取消、F5 重试、取景与会话原始文件名，应用内打开和重载普通零件、OLE 零件及装配。实际 OLE 样件的解析圆直径 2.500 mm、中心距 36.000 mm，日志见 `validation/cc/win4/`。仍需原生 Windows 桌面、显卡与文件关联验收。
+- 后续源码 `0ac3bff` 增加可选的解析圆心吸附，供两点距离、三点夹角、三点定圆与点到面使用。Linux 开发版测量核心与 39 项应用用例通过。详见[验收记录](agent_context/tasks/task013/review.md)。win4 不含此选项。
+
 ## 交互式异步转换（2026-12-21）
 
-从已运行的窗口打开或重载 SW 文件时，源码开发版会在后台转换，窗口内显示阶段和取消按钮。Linux 真实总装测试覆盖旋转旧模型、Esc 和鼠标取消、重新加载与会话保存。自动化测试见 `scripts/test_sw_async.py`，详细范围见[验收记录](agent_context/tasks/task001/review.md)。此前的 Windows 测试包未包含这一改动。
+从已运行的窗口打开或重载 SW 文件时，源码开发版会在后台转换，窗口内显示阶段和取消按钮。Linux 真实总装测试覆盖旋转旧模型、Esc 和鼠标取消、重新加载与会话保存。自动化测试见 `scripts/test_sw_async.py`，详细范围见[验收记录](agent_context/tasks/task001/review.md)。Windows 4.0.1-7-win3 和 win4 均包含这项功能。
 
 命令行或系统直接打开 SW 文件时，启动脚本把原始 CAD 路径交给查看器，窗口先出现并走同一套异步转换流程。`--convert-only`、离线输出、`--no-render`、状态文件、命令脚本、交互回放、版本/帮助和参数错误保留同步确定性路径。Linux 本机构建通过。用真实零件验证了取消后按 F5 重试和 Ctrl+O 再开，两种方式的相机位置和原始路径一致。详见[启动验收记录](agent_context/tasks/task002/review.md)。[Windows 4.0.1-7-win2](https://github.com/totrytakeoff/f3d/actions/runs/50760432237) 构建通过，已完成 [Wine 交互及脚本验收](agent_context/tasks/task002/windows.md)。原生 Windows 桌面待测。
 
@@ -132,7 +140,7 @@ Linux 开发版按世界包围盒筛选拾取对象，在精确射线未命中�
 
 开发版让既有外观进程池与根装配网格读取并行。可设置 `SWVIEW_OVERLAP=0` 恢复原阶段顺序。EGA 交错测试的冷转换中位数从 4.574 秒降至 3.773 秒，四个输出文件与原版一致。三次独立应用冷缓存启动到离屏首帧为 5.056、5.024、4.959 秒。另外一次测试的三个命中试次为 1.03–1.12 秒。详见[进程回收和计时](agent_context/tasks/task006/review.md)。
 
-## Windows 最新内部包（2026-12-21）
+## Windows 4.0.1-7-win3（2026-12-21）
 
 [GitHub Actions 50774671592](https://github.com/totrytakeoff/f3d/actions/runs/50774671592) 在独立打包分支的 `4251de6` 完成 [4.0.1-7-win3 构建](https://github.com/totrytakeoff/f3d/actions/runs/50774671592/artifacts/17426638024)。包含首次打开与应用内异步转换、拾取优化、原生显示网格库和外观并行读取。Windows runner 在归档前用内置 Python 检查原生库加载、七顶点两条带索引、SW 转换，并用查看器验证无渲染会话。
 

@@ -131,3 +131,11 @@ Linux 开发版按世界包围盒筛选拾取对象，在精确射线未命中�
 ### 重叠读取零件外观和装配网格
 
 开发版让既有外观进程池与根装配网格读取并行。可设置 `SWVIEW_OVERLAP=0` 恢复原阶段顺序。EGA 交错测试的冷转换中位数从 4.574 秒降至 3.773 秒，四个输出文件与原版一致。三次独立应用冷缓存启动到离屏首帧为 5.056、5.024、4.959 秒。另外一次测试的三个命中试次为 1.03–1.12 秒。详见[进程回收和计时](agent_context/tasks/task006/review.md)。
+
+## Windows 最新内部包（2026-12-21）
+
+[GitHub Actions 50774671592](https://github.com/totrytakeoff/f3d/actions/runs/50774671592) 在独立打包分支的 `4251de6` 完成 [4.0.1-7-win3 构建](https://github.com/totrytakeoff/f3d/actions/runs/50774671592/artifacts/17426638024)。包含首次打开与应用内异步转换、拾取优化、原生显示网格库和外观并行读取。Windows runner 在归档前用内置 Python 检查原生库加载、七顶点两条带索引、SW 转换，并用查看器验证无渲染会话。
+
+- 内层 ZIP SHA-256 为 `1a9705d0d269e5d4e770be1c70104a009d0525d6340cc3efad36f73de9f0b484`。本地留档于 `dist/windows-50774671592/`。
+- Wine 和 Xvfb 复测中文路径启动、转换时取消、F5 重新取景、会话原始文件名，脚本加载普通零件、OLE、装配及中文样件。证据在 `validation/cc/win3/`。
+- 此包未含后续视锥筛选试验。尚未在原生 Windows 桌面检查交互、显卡兼容性及文件关联。

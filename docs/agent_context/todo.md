@@ -15,3 +15,4 @@ updated_by: planner
 - [x] task009 在 SW 实体转换时保留完整圆边
 - [x] task010 让查看器测量 SW 实体转换的解析圆边
 - [x] task011 识别由同一闭合线框内圆弧构成的整圆
+- [x] task012 在 Windows 打包时检查解析圆边转换

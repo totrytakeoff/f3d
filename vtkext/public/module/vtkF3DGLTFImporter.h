@@ -36,14 +36,11 @@ protected:
   void ApplyArmatureProperties(vtkActor* actor) override;
 #endif
 
-  // need https://gitlab.kitware.com/vtk/vtk/-/merge_requests/13116
-  // which is backported in 9.6.2 in https://gitlab.kitware.com/vtk/vtk/-/merge_requests/13185
-#if VTK_VERSION_NUMBER < VTK_VERSION_CHECK(9, 6, 2)
   /**
-   * This method is reimplemented to add a workaround needed before the fix linked above.
+   * This method is reimplemented to attach optional OCCT circle metadata to the
+   * corresponding glTF primitive geometries. Before 9.6.2 it also applies a color workaround.
    */
   void ImportActors(vtkRenderer* renderer) override;
-#endif
 
 private:
   vtkF3DGLTFImporter(const vtkF3DGLTFImporter&) = delete;

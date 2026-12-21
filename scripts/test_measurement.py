@@ -9,7 +9,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_sw_conversion import make_fixture
+from test_sw_conversion import (
+    PAIR_STEP, export_step_gltf, find_tess_binary, make_fixture)
 
 
 def main():
@@ -101,6 +102,89 @@ def main():
             model = fixture.with_name("pair.step")
             camera = cad_camera
         run_case(name, model, commands, expected, camera)
+
+    # SolidWorks-converted B-Rep glTF: analytic OCCT circles attached per primitive.
+    tess_bin = find_tess_binary()
+    if tess_bin is None:
+        print("SKIP cad-gltf cases: f3d-step-tess build unavailable", flush=True)
+    else:
+        cad_dir = output / "cad"
+        cad_pair = cad_dir / "pair.gltf"
+        export_step_gltf(PAIR_STEP, cad_pair, tess_bin)
+        sw_camera = ("--resolution=800,800", "--camera-position=12,104,0",
+                     "--camera-focal-point=12,4,0", "--camera-view-up=0,0,-1",
+                     "--camera-view-angle=30", "--camera-orthographic=false")
+        analytic = ["几何来源：OCCT 解析圆边；", "输入单位：mm"]
+        no_analytic = ["网格拟合", "显示网格"]
+
+        run_case("cad-gltf-rim", cad_pair,
+                 ["measure_mode rim", "measure_pick 300 400"],
+                 ["直径：10.247 mm", "圆心：0.000, 4.000, 0.000 mm", *analytic],
+                 sw_camera, forbidden=no_analytic)
+        run_case("cad-gltf-pair", cad_pair,
+                 ["measure_mode hole_center", "measure_pick 300 400",
+                  "measure_pick 500 400"],
+                 ["中心距：24.000 mm", "P1: 0.000, 4.000, 0.000 [解析圆心]",
+                  "P2: 24.000, 4.000, 0.000 [解析圆心]", *analytic],
+                 sw_camera, forbidden=no_analytic)
+
+        # Two nodes share one mesh; the second instance is translated by 48 mm in X.
+        document = json.loads(cad_pair.read_text(encoding="utf-8"))
+        document["nodes"] = [
+            {"name": "pair", "mesh": 0},
+            {"name": "pair shifted", "mesh": 0, "translation": [48, 0, 0]},
+        ]
+        document["scenes"][0]["nodes"] = [0, 1]
+        instance_path = cad_dir / "instance.gltf"
+        instance_path.write_text(json.dumps(document), encoding="utf-8")
+        instance_camera = ("--resolution=800,800", "--camera-position=60,104,0",
+                           "--camera-focal-point=60,4,0", "--camera-view-up=0,0,-1",
+                           "--camera-view-angle=30", "--camera-orthographic=false")
+        run_case("cad-gltf-instance-rim", instance_path,
+                 ["measure_mode rim", "measure_pick 300 400"],
+                 ["直径：10.247 mm", "圆心：48.000, 4.000, 0.000 mm", *analytic],
+                 instance_camera, forbidden=no_analytic)
+        run_case("cad-gltf-instance-pair", instance_path,
+                 ["measure_mode hole_center", "measure_pick 300 400",
+                  "measure_pick 500 400"],
+                 ["中心距：24.000 mm", "P2: 72.000, 4.000, 0.000 [解析圆心]", *analytic],
+                 instance_camera, forbidden=no_analytic)
+
+        # Ordinary generator: same geometry/value, but mesh fitting only.
+        plain = json.loads(cad_pair.read_text(encoding="utf-8"))
+        plain["asset"]["generator"] = "plain glTF test"
+        plain_path = cad_dir / "plain.gltf"
+        plain_path.write_text(json.dumps(plain), encoding="utf-8")
+        run_case("cad-gltf-plain", plain_path,
+                 ["measure_mode rim", "measure_pick 300 400"],
+                 ["直径：10.247", "几何来源：显示网格；", "输入单位：模型单位"],
+                 sw_camera, forbidden=["OCCT 解析圆边"])
+
+        # Missing extras on our generator fall back to the display mesh.
+        missing = json.loads(cad_pair.read_text(encoding="utf-8"))
+        for mesh in missing["meshes"]:
+            for primitive in mesh["primitives"]:
+                primitive.pop("extras", None)
+        missing_path = cad_dir / "missing-extras.gltf"
+        missing_path.write_text(json.dumps(missing), encoding="utf-8")
+        run_case("cad-gltf-missing-extras", missing_path,
+                 ["measure_mode hole_center", "measure_pick 300 400",
+                  "measure_pick 500 400"],
+                 ["中心距：24.000 mm", "P2: 24.000, 4.000, ", "[圆孔圆心]",
+                  "几何来源：显示网格；", "输入单位：mm"],
+                 sw_camera, forbidden=["OCCT", "解析圆心"])
+
+        # One malformed primitive extras must degrade without affecting the shared mesh.
+        bad = json.loads(cad_pair.read_text(encoding="utf-8"))
+        bad["meshes"][0]["primitives"][0]["extras"] = {
+            "f3dOcctCirclesV1": [[0, 0, 0, 1, 0, 0, 1, 0, 0]],
+        }
+        bad_path = cad_dir / "bad-extras.gltf"
+        bad_path.write_text(json.dumps(bad), encoding="utf-8")
+        run_case("cad-gltf-bad-extras", bad_path,
+                 ["measure_mode rim", "measure_pick 300 400"],
+                 ["直径：10.247", "几何来源：显示网格；", "输入单位：mm"],
+                 sw_camera, forbidden=["OCCT", "解析圆心"])
 
     # Unit detection from glTF generator, using a synthetic SLDPRT converted by the real converter.
     sw_dir = output / "中文目录"

@@ -8,7 +8,9 @@ DEPENDS
   VTK::IOCore
 PRIVATE_DEPENDS
   VTK::CommonCore
+  VTK::IOGeometry
   VTK::RenderingOpenGL2
+  VTK::nlohmannjson
 TEST_DEPENDS
   VTK::TestingCore
   VTK::RenderingOpenGL2

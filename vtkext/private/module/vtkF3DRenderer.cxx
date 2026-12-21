@@ -3060,7 +3060,8 @@ void vtkF3DRenderer::ApplyClipping()
   auto isClipVisual = [this](vtkActor* actor)
   {
     return actor == this->ClipPlaneActor || actor == this->ClipBorderActor ||
-      actor == this->ClipPlane2Actor || actor == this->ClipBorder2Actor;
+      actor == this->ClipPlane2Actor || actor == this->ClipBorder2Actor ||
+      actor == this->ClipCapActor1 || actor == this->ClipCapActor2;
   };
 
   if (!this->Clip.Enabled)
@@ -3084,12 +3085,14 @@ void vtkF3DRenderer::ApplyClipping()
         actor->GetMapper()->RemoveAllClippingPlanes();
       }
     }
+    this->UpdateClipCaps();
     return;
   }
 
   this->RefreshClipBounds();
   if (!this->Clip.BoundsValid)
   {
+    this->UpdateClipCaps();
     return;
   }
 
@@ -3175,6 +3178,7 @@ void vtkF3DRenderer::ApplyClipping()
 
   this->UpdateClipPlaneVisual(u, v);
   this->UpdateClipPlane2Visual(o2, u2, v2);
+  this->UpdateClipCaps();
 }
 
 //----------------------------------------------------------------------------
@@ -4115,6 +4119,7 @@ void vtkF3DRenderer::ResetInteractionCaches()
   this->ClipBorderActor = nullptr;
   this->ClipPlane2Actor = nullptr;
   this->ClipBorder2Actor = nullptr;
+  this->ClearClipCaps(true);
   this->Clip.OriginInitialized = false;
   this->Clip.BoundsValid = false;
   this->PartMaterialsLoaded = false;
@@ -4486,6 +4491,10 @@ void vtkF3DRenderer::SetImporter(vtkF3DMetaImporter* importer)
 {
   this->ResetBillOfMaterials();
   ++this->MassPropertiesModelRevision;
+  if (this->Importer != importer)
+  {
+    this->ClearClipCaps(true);
+  }
   this->Importer = importer;
 }
 

@@ -60,7 +60,7 @@ def run_case(draw, viewer, directory, case):
     check(float(result[1]), float(f"{volume:.6g}"), f"{name} common volume")
 
     script = directory / f"{name}.txt"
-    clip = "clip_axis -z\nclip_origin 0 0 0\n" if clipped else ""
+    clip = "clip_axis -z\nclip_origin 0 0 0\nclip_cap on\n" if clipped else ""
     script.write_text(f"select_pick {first[0]} {first[1]}\n"
                       f"{clip}select_pick {second[0]} {second[1]} toggle\n"
                       "interference_check\ninterference_check\nclip_axis off\n"

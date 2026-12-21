@@ -1377,6 +1377,33 @@ interactor& interactor_impl::initCommands()
       }
     },
     command_documentation_t{ "clip_reset", "reset clipping plane to scene center" });
+  this->addCommand(
+    "clip_cap",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 1, "clip_cap");
+      auto* ren = measurementRenderer();
+      if (!ren)
+      {
+        return;
+      }
+      const std::string& value = args[0];
+      if (value == "on")
+      {
+        ren->GetClipState().CapEnabled = true;
+      }
+      else if (value == "off")
+      {
+        ren->GetClipState().CapEnabled = false;
+      }
+      else
+      {
+        throw std::invalid_argument("clip_cap: on|off");
+      }
+      ren->UpdateClipping();
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "clip_cap on|off", "enable or disable section caps" });
 
   this->addCommand(
     "focus_selection",

@@ -1329,6 +1329,15 @@ void vtkF3DImguiActor::RenderClip(vtkOpenGLRenderWindow* renWin)
     {
       ImGui::SetTooltip("为剖切露出的实体内壁赋予深色，便于区分截面内外");
     }
+    if (ImGui::Checkbox("截面封口", &state.CapEnabled))
+    {
+      ren->UpdateClipping();
+      changed = true;
+    }
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("用橙色填充封闭的剖切截面，开放轮廓跳过");
+    }
 
     if (ImGui::Checkbox("点击模型定位剖面", &state.PickToPlace))
     {

@@ -51,6 +51,7 @@ class vtkGridAxesActor3D;
 class vtkImageReader2;
 class vtkPNGReader;
 class vtkOrientationMarkerWidget;
+class vtkPolyData;
 class vtkScalarBarActor;
 class vtkSkybox;
 class vtkTextActor;
@@ -151,6 +152,7 @@ public:
     bool PanelVisible = false;
     bool PlaneVisible = true;
     bool BackfaceColorEnabled = true;
+    bool CapEnabled = false;
     bool PickToPlace = true;
     bool AlignToFaceNormal = false;
     bool DragInViewport = false;
@@ -1075,6 +1077,32 @@ private:
   vtkSmartPointer<vtkActor> ClipBorder2Actor;
   vtkSmartPointer<vtkProperty> ClipBackfaceProperty;
   std::map<vtkActor*, vtkSmartPointer<vtkProperty>> SavedBackfaceProperties;
+  struct ClipCapSignature
+  {
+    struct Instance
+    {
+      vtkActor* Actor = nullptr;
+      vtkPolyData* Data = nullptr;
+      unsigned long long DataMTime = 0;
+      std::array<double, 16> Matrix{};
+      bool operator==(const Instance&) const = default;
+    };
+    std::array<double, 3> Plane1Origin{};
+    std::array<double, 3> Plane1Normal{};
+    bool Plane2Enabled = false;
+    std::array<double, 3> Plane2Origin{};
+    std::array<double, 3> Plane2Normal{};
+    std::vector<Instance> Instances;
+    bool operator==(const ClipCapSignature&) const = default;
+  };
+  bool ClipCapValid = false;
+  ClipCapSignature ClipCapSig;
+  vtkNew<vtkPlaneCollection> ClipCapPlanes1;
+  vtkNew<vtkPlaneCollection> ClipCapPlanes2;
+  vtkSmartPointer<vtkActor> ClipCapActor1;
+  vtkSmartPointer<vtkActor> ClipCapActor2;
+  void ClearClipCaps(bool removeActors);
+  void UpdateClipCaps();
   void ApplyClipping();
   void RestoreClipBackfaces();
   void RefreshClipBounds();

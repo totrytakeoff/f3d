@@ -95,13 +95,13 @@ done
 if [ "$sync" = 1 ]; then
   cache="${XDG_CACHE_HOME:-$HOME/.cache}/swview-native"
   mkdir -p "$cache"
-  scene_key=$(python3 -I - "$file" "$converter" "$mode" "$appearance" <<'PYKEY'
+  scene_key=$(python3 -I - "$file" "$converter" "$mode" "$appearance" "$tess" <<'PYKEY'
 import hashlib
 from pathlib import Path
 import sys
 
 source, converter = Path(sys.argv[1]), Path(sys.argv[2])
-mode, appearance = sys.argv[3], sys.argv[4]
+mode, appearance, tess = sys.argv[3], sys.argv[4], sys.argv[5]
 key = hashlib.sha256()
 key.update(b"native-v1")
 key.update(str(source).encode())
@@ -130,6 +130,15 @@ try:
                 continue
 except OSError:
     pass
+if mode in ("auto", "brep") and tess:
+    try:
+        tess_path = Path(tess)
+        if tess_path.is_file():
+            tess_bytes = tess_path.read_bytes()
+            key.update(b"\0f3d-step-tess\0")
+            key.update(tess_bytes)
+    except OSError:
+        pass
 key.update(mode.encode())
 key.update(appearance.encode())
 print(key.hexdigest())

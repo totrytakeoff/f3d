@@ -16,3 +16,4 @@ updated_by: planner
 - [x] task010 让查看器测量 SW 实体转换的解析圆边
 - [x] task011 识别由同一闭合线框内圆弧构成的整圆
 - [x] task012 在 Windows 打包时检查解析圆边转换
+- [x] task012b 实体转换工具变化时更新 SW 缓存

@@ -78,6 +78,15 @@ def scene_key(source: Path, converter: Path, mode: str, appearance: str) -> str:
             digest.update(native_lib.read_bytes())
     except OSError:
         pass
+    if mode in ("auto", "brep") and TESS:
+        try:
+            tess_path = Path(TESS)
+            if tess_path.is_file():
+                tess_bytes = tess_path.read_bytes()
+                digest.update(b"\0f3d-step-tess\0")
+                digest.update(tess_bytes)
+        except OSError:
+            pass
     digest.update(mode.encode())
     digest.update(appearance.encode())
     return digest.hexdigest()

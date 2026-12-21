@@ -74,6 +74,7 @@ endforeach()
 
 set(classes
   F3DBillOfMaterials
+  F3DMassProperties
   F3DMeasurementTools
   F3DLog
   F3DColoringInfoHandler

@@ -253,6 +253,7 @@ struct vtkF3DRenderer::MeasurementInternals
 {
   Session State;
   bool UnitInitialized = false;
+  unsigned long long UnitModelRevision = ~0ULL;
   vtkNew<vtkCellPicker> Picker;
   std::map<vtkDataSet*, vtkSmartPointer<vtkStaticCellLocator>> Locators;
   std::array<vtkWeakPointer<vtkActor>, 2> GapActors;
@@ -416,6 +417,65 @@ void vtkF3DRenderer::ResetMeasurement()
 {
   this->Measurement.reset();
 }
+void vtkF3DRenderer::EnsureMeasurementUnit()
+{
+  auto& state = this->GetMeasurement();
+  if (this->Measurement->UnitModelRevision != this->MassPropertiesModelRevision)
+  {
+    this->Measurement->UnitModelRevision = this->MassPropertiesModelRevision;
+    if (state.InputUnit == Unit::Unknown)
+    {
+      this->Measurement->UnitInitialized = false;
+    }
+  }
+  if (state.InputUnit != Unit::Unknown)
+  {
+    this->Measurement->UnitInitialized = true;
+    return;
+  }
+  if (this->Measurement->UnitInitialized || !this->Importer ||
+    this->Importer->GetImporterInfoCount() <= 0)
+  {
+    return;
+  }
+  this->Measurement->UnitInitialized = true;
+  bool allMillimeters = true;
+  for (int i = 0; i < this->Importer->GetImporterInfoCount(); ++i)
+  {
+    const auto& info = this->Importer->GetImporterInfo(i);
+    std::string name = info.Name;
+    std::transform(
+      name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+    bool millimeters =
+      name.ends_with(".step") || name.ends_with(".stp") || name.ends_with(".fcstd");
+    if (auto* gltf = vtkGLTFImporter::SafeDownCast(info.Importer))
+    {
+      // This generator is our own exporter, whose numeric coordinates are mm.
+      // Generic glTF units remain unknown and can be declared in the panel.
+      // VTK does not retain asset.generator, so read it from the file's bounded header.
+      millimeters = false;
+      if (const char* file = gltf->GetFileName())
+      {
+        millimeters = IsSwConvertGltf(file);
+      }
+    }
+    allMillimeters = allMillimeters && millimeters;
+  }
+  if (allMillimeters)
+  {
+    state.InputUnit = Unit::Millimeter;
+    if (state.OutputUnit == Unit::Unknown)
+    {
+      state.OutputUnit = Unit::Millimeter;
+    }
+  }
+}
+void vtkF3DRenderer::MarkMeasurementUnitExplicit()
+{
+  this->GetMeasurement();
+  this->Measurement->UnitModelRevision = this->MassPropertiesModelRevision;
+  this->Measurement->UnitInitialized = true;
+}
 void vtkF3DRenderer::SetMeasuring(bool active)
 {
   auto& state = this->GetMeasurement();
@@ -424,38 +484,7 @@ void vtkF3DRenderer::SetMeasuring(bool active)
   {
     state.PanelVisible = true;
   }
-  const bool detectUnit = !this->Measurement->UnitInitialized;
-  this->Measurement->UnitInitialized = true;
-  if (detectUnit && state.InputUnit == Unit::Unknown && this->Importer &&
-    this->Importer->GetImporterInfoCount() > 0)
-  {
-    bool allMillimeters = true;
-    for (int i = 0; i < this->Importer->GetImporterInfoCount(); ++i)
-    {
-      const auto& info = this->Importer->GetImporterInfo(i);
-      std::string name = info.Name;
-      std::transform(
-        name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
-      bool millimeters =
-        name.ends_with(".step") || name.ends_with(".stp") || name.ends_with(".fcstd");
-      if (auto* gltf = vtkGLTFImporter::SafeDownCast(info.Importer))
-      {
-        // This generator is our own exporter, whose numeric coordinates are mm.
-        // Generic glTF units remain unknown and can be declared in the panel.
-        // VTK does not retain asset.generator, so read it from the file's bounded header.
-        millimeters = false;
-        if (const char* file = gltf->GetFileName())
-        {
-          millimeters = IsSwConvertGltf(file);
-        }
-      }
-      allMillimeters = allMillimeters && millimeters;
-    }
-    if (allMillimeters)
-    {
-      state.InputUnit = state.OutputUnit = Unit::Millimeter;
-    }
-  }
+  this->EnsureMeasurementUnit();
 }
 bool vtkF3DRenderer::GetMeasuring() const
 {

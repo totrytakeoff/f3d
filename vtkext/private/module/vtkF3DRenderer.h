@@ -12,6 +12,7 @@
 #define vtkF3DRenderer_h
 
 #include "F3DBillOfMaterials.h"
+#include "F3DMassProperties.h"
 #include "F3DMeasurementTools.h"
 
 #include "F3DStyle.h"
@@ -240,6 +241,40 @@ public:
   bool GetPropertiesPanelVisible() const;
   void SetPropertiesPanelVisible(bool visible);
 
+  struct MassPropertiesSelectionState
+  {
+    const void* Importer = nullptr;
+    unsigned long long ModelRevision = 0;
+    unsigned long long SelectionRevision = 0;
+
+    bool operator==(const MassPropertiesSelectionState&) const = default;
+  };
+
+  struct MassPropertiesState
+  {
+    int InputUnit = 0;
+    double ExplodeFactor = 0.0;
+    int ExplodeMode = 0;
+    bool ExplodeBySubAssembly = false;
+    unsigned long long SelectedActorCount = 0;
+    const void* Actor = nullptr;
+    const void* Matrix = nullptr;
+    unsigned long long ActorMTime = 0;
+    unsigned long long MatrixMTime = 0;
+
+    bool operator==(const MassPropertiesState&) const = default;
+  };
+
+  /**
+   * Estimate volume, centroid and optional mass/inertia of the selected display mesh.
+   * Requires a single selected node with converted input units and no active animation or
+   * explosion. Results are computed on demand only and never per frame.
+   */
+  bool EstimateMassProperties(const std::optional<double>& densityKgPerM3,
+    F3DMassProperties::Result& result, std::string& error);
+  MassPropertiesSelectionState GetMassPropertiesSelectionState() const;
+  MassPropertiesState GetMassPropertiesStateSignature();
+
   bool GetAutoColorByPart() const;
   void SetAutoColorByPart(bool enabled);
 
@@ -270,6 +305,8 @@ public:
    * Measurement mode: two clicks on the model surface display the distance between them.
    * AddMeasurePoint starts a new measurement once two points are already set.
    */
+  void EnsureMeasurementUnit();
+  void MarkMeasurementUnitExplicit();
   void SetMeasuring(bool measuring);
   bool GetMeasuring() const;
   void AddMeasurePoint(double x, double y, double z);
@@ -1045,6 +1082,7 @@ private:
   std::map<vtkDataSet*, vtkSmartPointer<vtkStaticCellLocator>> PickLocators;
   bool ContextMenuRequested = false;
   bool PropertiesPanelVisible = false;
+  unsigned long long MassPropertiesModelRevision = 0;
 
   bool AutoColorEnabled = false;
   std::map<vtkActor*, std::array<double, 3>> AutoColorBackups;

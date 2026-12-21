@@ -108,7 +108,8 @@ set(classes
   vtkF3DTAAPass
   )
 
-list(APPEND sources vtkF3DRendererMeasurement.cxx vtkF3DRendererBOM.cxx)
+list(APPEND sources vtkF3DRendererMeasurement.cxx vtkF3DRendererBOM.cxx
+  vtkF3DRendererMassProperties.cxx)
 
 if (F3D_MODULE_UI)
   set(classes ${classes} vtkF3DImguiActor vtkF3DImguiConsole vtkF3DImguiObserver F3DStyle)

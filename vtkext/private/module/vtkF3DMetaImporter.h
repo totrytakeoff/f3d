@@ -228,6 +228,14 @@ public:
   void ClearSelection();
   bool IsNodeSelected(int importerIndex, int assemblyNodeId) const;
   const std::vector<std::pair<int, int>>& GetSelectedNodes() const;
+  unsigned long long GetSelectionRevision() const;
+
+  /**
+   * Map an imported model actor to its importer index and scene hierarchy row node:
+   * the outermost single-child labelled ancestor carrying the actor reference.
+   * Returns false when no hierarchy node references the actor.
+   */
+  bool FindNodeForActor(vtkActor* actor, int& importerIndex, int& assemblyNodeId) const;
 
   /**
    * Toggle isolation of the selected node(s) subtree, preserving pre-isolation

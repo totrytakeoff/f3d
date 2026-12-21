@@ -4120,6 +4120,7 @@ void vtkF3DRenderer::ResetInteractionCaches()
   this->PartMaterialsLoaded = false;
   this->PartMaterialMetadata.clear();
   this->ResetBillOfMaterials();
+  ++this->MassPropertiesModelRevision;
 }
 
 
@@ -4484,6 +4485,7 @@ void vtkF3DRenderer::CreateCacheDirectory()
 void vtkF3DRenderer::SetImporter(vtkF3DMetaImporter* importer)
 {
   this->ResetBillOfMaterials();
+  ++this->MassPropertiesModelRevision;
   this->Importer = importer;
 }
 

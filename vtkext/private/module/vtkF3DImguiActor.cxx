@@ -47,6 +47,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <iomanip>
@@ -56,6 +58,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <system_error>
 
 namespace
 {
@@ -1839,10 +1842,83 @@ void vtkF3DImguiActor::RenderContextMenu(vtkOpenGLRenderWindow* renWin)
 }
 
 //----------------------------------------------------------------------------
+namespace
+{
+std::string FormatMassNumber(double value)
+{
+  std::ostringstream out;
+  out << std::setprecision(9) << value;
+  return out.str();
+}
+
+bool ParseMassDensityText(const char* text, std::optional<double>& density, std::string& error)
+{
+  const std::string raw = text ? text : "";
+  const std::size_t first = raw.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos)
+  {
+    density.reset();
+    error.clear();
+    return true;
+  }
+  const std::size_t last = raw.find_last_not_of(" \t\r\n");
+  const std::string trimmed = raw.substr(first, last - first + 1);
+  double value = 0.0;
+  const auto result = std::from_chars(
+    trimmed.data(), trimmed.data() + trimmed.size(), value, std::chars_format::general);
+  if (result.ec != std::errc() || result.ptr != trimmed.data() + trimmed.size() ||
+    !std::isfinite(value) || value <= 0.0)
+  {
+    error = "密度必须为有限正数（kg/m³）；留空表示无密度";
+    return false;
+  }
+  density = value;
+  error.clear();
+  return true;
+}
+}
+
+//----------------------------------------------------------------------------
 void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
 {
   auto* ren = vtkF3DRenderer::SafeDownCast(renWin->GetRenderers()->GetFirstRenderer());
-  if (!ren || !ren->GetPropertiesPanelVisible())
+  if (!ren)
+  {
+    return;
+  }
+
+  auto clearMassResult = [this]()
+  {
+    this->MassHasResult = false;
+    this->MassResult = {};
+    this->MassError.clear();
+    this->MassStateInitialized = false;
+  };
+  auto clearMassResultAndDensity = [this, &clearMassResult]()
+  {
+    clearMassResult();
+    this->MassDensity[0] = '\0';
+  };
+
+  // Selection/model revision tracking runs even while the panel is hidden, so
+  // closing and reopening it never revives a stale result or hand-typed density.
+  const auto selectionState = ren->GetMassPropertiesSelectionState();
+  if (!this->MassSelectionStateInitialized || selectionState != this->MassSelectionState)
+  {
+    this->MassSelectionState = selectionState;
+    this->MassSelectionStateInitialized = true;
+    clearMassResultAndDensity();
+  }
+  else if ((this->MassHasResult || !this->MassError.empty()) && this->MassStateInitialized)
+  {
+    const auto state = ren->GetMassPropertiesStateSignature();
+    if (state != this->MassState)
+    {
+      clearMassResult();
+    }
+  }
+
+  if (!ren->GetPropertiesPanelVisible())
   {
     return;
   }
@@ -1852,13 +1928,20 @@ void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
   ImGui::SetNextWindowPos(
     ImVec2(viewport->WorkPos.x + margin, viewport->WorkPos.y + viewport->WorkSize.y - margin),
     ImGuiCond_FirstUseEver, ImVec2(0.0f, 1.0f));
-  ImGui::SetNextWindowSizeConstraints(ImVec2(320, 80), ImVec2(480, 420));
-  ImGui::SetNextWindowSize(ImVec2(360, 0), ImGuiCond_FirstUseEver);
+  const float maxPanelWidth =
+    std::min(520.0f, std::max(120.0f, viewport->WorkSize.x - 2.0f * margin));
+  const float maxPanelHeight = std::max(80.0f, viewport->WorkSize.y - 2.0f * margin);
+  ImGui::SetNextWindowSizeConstraints(
+    ImVec2(std::min(320.0f, maxPanelWidth), 80.0f), ImVec2(maxPanelWidth, maxPanelHeight));
+  ImGui::SetNextWindowSize(ImVec2(std::min(380.0f, maxPanelWidth), 0), ImGuiCond_FirstUseEver);
 
   bool open = true;
   if (ImGui::Begin("零件属性###PartProperties", &open,
         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
   {
+    const float scrollHeight = std::min(460.0f, std::max(24.0f, maxPanelHeight - 70.0f));
+    ImGui::BeginChild("##PartPropertiesScroll", ImVec2(0.0f, scrollHeight), false,
+      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_HorizontalScrollbar);
     vtkF3DRenderer::PartPropertiesInfo info;
     if (!ren->GetSelectedPartProperties(info))
     {
@@ -1932,6 +2015,86 @@ void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
         ImGui::SetClipboardText(ss.str().c_str());
       }
     }
+
+    ImGui::Separator();
+    ImGui::TextUnformatted("体积 / 质量估算");
+    ImGui::TextDisabled("选中显示网格 · 均匀密度（kg/m³，可留空）");
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::InputTextWithHint("##mass_density", "密度 kg/m³（可选，留空表示无密度）",
+          this->MassDensity, IM_ARRAYSIZE(this->MassDensity)))
+    {
+      clearMassResult();
+    }
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("手动输入均匀密度（kg/m³）；留空表示无密度。不会从材料或旧数据推断，"
+                        "切换选择后清空。");
+    }
+    if (ImGui::Button("估算体积 / 质量"))
+    {
+      std::optional<double> density;
+      std::string parseError;
+      if (!ParseMassDensityText(this->MassDensity, density, parseError))
+      {
+        this->MassHasResult = false;
+        this->MassResult = {};
+        this->MassError = parseError;
+      }
+      else
+      {
+        F3DMassProperties::Result result;
+        std::string error;
+        if (ren->EstimateMassProperties(density, result, error))
+        {
+          this->MassResult = result;
+          this->MassHasResult = true;
+          this->MassError.clear();
+        }
+        else
+        {
+          this->MassResult = {};
+          this->MassHasResult = false;
+          this->MassError = error.empty() ? "无法估算体积与质量" : error;
+        }
+      }
+      this->MassSelectionState = ren->GetMassPropertiesSelectionState();
+      this->MassSelectionStateInitialized = true;
+      this->MassState = ren->GetMassPropertiesStateSignature();
+      this->MassStateInitialized = true;
+    }
+    if (!this->MassError.empty())
+    {
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.35f, 1.0f));
+      ImGui::TextWrapped("%s", this->MassError.c_str());
+      ImGui::PopStyleColor();
+    }
+    if (this->MassHasResult && this->MassResult.Valid)
+    {
+      const F3DMassProperties::Result& result = this->MassResult;
+      ImGui::Text("表面积：%s mm²", FormatMassNumber(result.SurfaceAreaMm2).c_str());
+      ImGui::Text("体积：%s mm³", FormatMassNumber(result.VolumeMm3).c_str());
+      ImGui::Text("世界质心：(%s, %s, %s) mm", FormatMassNumber(result.CentroidMm[0]).c_str(),
+        FormatMassNumber(result.CentroidMm[1]).c_str(),
+        FormatMassNumber(result.CentroidMm[2]).c_str());
+      if (result.HasDensity)
+      {
+        ImGui::Text("密度：%s kg/m³", FormatMassNumber(result.DensityKgPerM3).c_str());
+        ImGui::Text("质量：%s kg", FormatMassNumber(result.MassKg).c_str());
+        ImGui::TextUnformatted("质心惯性矩阵 (kg·mm²)：");
+        ImGui::Text("  [ %s  %s  %s ]", FormatMassNumber(result.Ixx).c_str(),
+          FormatMassNumber(result.Ixy).c_str(), FormatMassNumber(result.Ixz).c_str());
+        ImGui::Text("  [ %s  %s  %s ]", FormatMassNumber(result.Ixy).c_str(),
+          FormatMassNumber(result.Iyy).c_str(), FormatMassNumber(result.Iyz).c_str());
+        ImGui::Text("  [ %s  %s  %s ]", FormatMassNumber(result.Ixz).c_str(),
+          FormatMassNumber(result.Iyz).c_str(), FormatMassNumber(result.Izz).c_str());
+      }
+      else
+      {
+        ImGui::TextDisabled("质量与质心惯性矩阵：未计算（未提供密度）");
+      }
+      ImGui::TextDisabled("均匀密度；基于显示网格；未检测自交；剖切不截断原始几何。");
+    }
+    ImGui::EndChild();
   }
   ImGui::End();
 

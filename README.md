@@ -6,6 +6,8 @@
 
 开发分支优化了大装配转换内存占用，增加转换进度显示和两种旧版 OLE 单实体零件的读取支持，适用范围和测试结果见 [项目现状](docs/PROJECT_STATUS.md)。这些改动尚未包含在下方发布包中。[Windows 4.0.1-7-win4 便携测试包](https://github.com/totrytakeoff/f3d/actions/runs/50781278122/artifacts/17428918427) 支持窗口内打开 SW、后台转换、取消重试及实体圆边测量。另见[构建记录](https://github.com/totrytakeoff/f3d/actions/runs/50781278122)。
 
+开发版可点击「清单」查看、筛选并导出 SolidWorks [装配物料清单](docs/BOM.md)。选中单件后点击「属性」，可以[估算闭合显示网格的体积、质心、质量和惯量](docs/MASS_PROPERTIES.md)。质量和惯量需要手填均匀密度。这两项均不包含在 win4 中。
+
 ## 下载
 
 [GitHub Release](https://github.com/totrytakeoff/f3d/releases/tag/v4.0.1-clip6) 提供 x86_64 的 Ubuntu DEB、AppImage、Arch 安装包、AUR 构建文件和 SHA-256 校验清单。

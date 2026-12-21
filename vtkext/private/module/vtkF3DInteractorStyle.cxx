@@ -5,10 +5,7 @@
 #include "vtkF3DRenderer.h"
 #include "vtkF3DUserEvents.h"
 
-#include <vtkActorCollection.h>
-#include <vtkCellPicker.h>
 #include <vtkCamera.h>
-#include <vtkDataAssembly.h>
 #include <vtkMath.h>
 #include <vtkNew.h>
 #include <vtkObjectFactory.h>
@@ -92,60 +89,25 @@ void vtkF3DInteractorStyle::PickAndSelect(int x, int y, bool toggleMulti)
     return;
   }
 
-  for (int i = 0; i < importer->GetImporterInfoCount(); ++i)
+  int importerIndex = -1;
+  int rowNodeId = -1;
+  if (!importer->FindNodeForActor(modelActor, importerIndex, rowNodeId))
   {
-    const vtkF3DMetaImporter::ImporterInfo& info = importer->GetImporterInfo(i);
-    vtkActorCollection* actors = info.Importer->GetImportedActors();
-    if (!actors)
-    {
-      continue;
-    }
-
-    const int flatActorId = actors->IsItemPresent(modelActor) - 1;
-    if (flatActorId < 0)
-    {
-      continue;
-    }
-
-    vtkDataAssembly* assembly = info.DataAssembly;
-    for (int nodeId : assembly->GetChildNodes(assembly->GetRootNode(), true))
-    {
-      if (assembly->GetAttributeOrDefault(nodeId, "flat_actor_id", -1) != flatActorId)
-      {
-        continue;
-      }
-
-      // MetaImporter collapses single-child wrapper nodes on load, so the node
-      // carrying flat_actor_id is normally hidden and the row the scene
-      // hierarchy draws for this actor is its outermost single-child ancestor
-      // that has a label. Select that row so the tree highlights it.
-      int rowNodeId = nodeId;
-      while (true)
-      {
-        const int parent = assembly->GetParent(rowNodeId);
-        if (parent <= 0 || assembly->GetNumberOfChildren(parent) != 1 ||
-          !assembly->HasAttribute(parent, "label"))
-        {
-          break;
-        }
-        rowNodeId = parent;
-      }
-
-      if (toggleMulti)
-      {
-        importer->ToggleSelectedNode(i, rowNodeId);
-      }
-      else
-      {
-        importer->SetSelectedNode(i, rowNodeId);
-      }
-      // Single click highlights and scrolls tree without jarring camera zoom;
-      // press F or use right-click "特写聚焦" to frame the selected part.
-      renderer->UpdateSelection(false);
-      this->Interactor->Render();
-      return;
-    }
+    return;
   }
+
+  if (toggleMulti)
+  {
+    importer->ToggleSelectedNode(importerIndex, rowNodeId);
+  }
+  else
+  {
+    importer->SetSelectedNode(importerIndex, rowNodeId);
+  }
+  // Single click highlights and scrolls tree without jarring camera zoom;
+  // press F or use right-click "特写聚焦" to frame the selected part.
+  renderer->UpdateSelection(false);
+  this->Interactor->Render();
 }
 
 //------------------------------------------------------------------------------
@@ -167,45 +129,13 @@ void vtkF3DInteractorStyle::PickForContextMenu(int x, int y)
 
   if (modelActor)
   {
-    for (int i = 0; i < importer->GetImporterInfoCount(); ++i)
+    int importerIndex = -1;
+    int rowNodeId = -1;
+    if (importer->FindNodeForActor(modelActor, importerIndex, rowNodeId) &&
+      !importer->IsNodeSelected(importerIndex, rowNodeId))
     {
-      const vtkF3DMetaImporter::ImporterInfo& info = importer->GetImporterInfo(i);
-      vtkActorCollection* actors = info.Importer->GetImportedActors();
-      if (!actors)
-      {
-        continue;
-      }
-      const int flatActorId = actors->IsItemPresent(modelActor) - 1;
-      if (flatActorId < 0)
-      {
-        continue;
-      }
-      vtkDataAssembly* assembly = info.DataAssembly;
-      for (int nodeId : assembly->GetChildNodes(assembly->GetRootNode(), true))
-      {
-        if (assembly->GetAttributeOrDefault(nodeId, "flat_actor_id", -1) != flatActorId)
-        {
-          continue;
-        }
-        int rowNodeId = nodeId;
-        while (true)
-        {
-          const int parent = assembly->GetParent(rowNodeId);
-          if (parent <= 0 || assembly->GetNumberOfChildren(parent) != 1 ||
-            !assembly->HasAttribute(parent, "label"))
-          {
-            break;
-          }
-          rowNodeId = parent;
-        }
-        if (!importer->IsNodeSelected(i, rowNodeId))
-        {
-          importer->SetSelectedNode(i, rowNodeId);
-          renderer->UpdateSelection(false);
-        }
-        break;
-      }
-      break;
+      importer->SetSelectedNode(importerIndex, rowNodeId);
+      renderer->UpdateSelection(false);
     }
   }
 

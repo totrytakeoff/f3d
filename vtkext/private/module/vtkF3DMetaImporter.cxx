@@ -186,6 +186,7 @@ struct vtkF3DMetaImporter::Internals
   int SelectedImporterIndex = -1;
   int SelectedNodeId = -1;
   std::vector<std::pair<int, int>> SelectedNodes;
+  unsigned long long SelectionRevision = 0;
   bool Isolated = false;
   std::map<std::pair<int, int>, int> PreIsolateVisibility;
   std::vector<std::map<std::pair<int, int>, int>> VisibilityUndoStack;
@@ -230,6 +231,10 @@ vtkF3DMetaImporter::~vtkF3DMetaImporter()
 //----------------------------------------------------------------------------
 void vtkF3DMetaImporter::Clear()
 {
+  this->ClearSelection();
+  this->Pimpl->Isolated = false;
+  this->Pimpl->PreIsolateVisibility.clear();
+  this->Pimpl->VisibilityUndoStack.clear();
   this->Pimpl->Importers.clear();
   this->Pimpl->FlatNodes.clear();
   this->Pimpl->GeometryBoundingBox.Reset();
@@ -364,10 +369,19 @@ bool vtkF3DMetaImporter::SetNodeVisibility(int nodeId, bool visible)
 //----------------------------------------------------------------------------
 void vtkF3DMetaImporter::SetSelectedNode(int importerIndex, int assemblyNodeId)
 {
-  this->Pimpl->SelectedNodes.clear();
-  if (importerIndex >= 0 && assemblyNodeId >= 0)
+  auto& nodes = this->Pimpl->SelectedNodes;
+  const bool clear = importerIndex < 0 || assemblyNodeId < 0;
+  const bool unchanged = clear
+    ? nodes.empty()
+    : (nodes.size() == 1 && nodes[0].first == importerIndex && nodes[0].second == assemblyNodeId);
+  if (!unchanged)
   {
-    this->Pimpl->SelectedNodes.emplace_back(importerIndex, assemblyNodeId);
+    ++this->Pimpl->SelectionRevision;
+  }
+  nodes.clear();
+  if (!clear)
+  {
+    nodes.emplace_back(importerIndex, assemblyNodeId);
     this->Pimpl->SelectedImporterIndex = importerIndex;
     this->Pimpl->SelectedNodeId = assemblyNodeId;
   }
@@ -403,6 +417,7 @@ void vtkF3DMetaImporter::ToggleSelectedNode(int importerIndex, int assemblyNodeI
   {
     nodes.push_back(key);
   }
+  ++this->Pimpl->SelectionRevision;
 
   if (nodes.empty())
   {
@@ -419,9 +434,72 @@ void vtkF3DMetaImporter::ToggleSelectedNode(int importerIndex, int assemblyNodeI
 //----------------------------------------------------------------------------
 void vtkF3DMetaImporter::ClearSelection()
 {
+  if (!this->Pimpl->SelectedNodes.empty())
+  {
+    ++this->Pimpl->SelectionRevision;
+  }
   this->Pimpl->SelectedNodes.clear();
   this->Pimpl->SelectedImporterIndex = -1;
   this->Pimpl->SelectedNodeId = -1;
+}
+
+//----------------------------------------------------------------------------
+unsigned long long vtkF3DMetaImporter::GetSelectionRevision() const
+{
+  return this->Pimpl->SelectionRevision;
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DMetaImporter::FindNodeForActor(
+  vtkActor* actor, int& importerIndex, int& assemblyNodeId) const
+{
+  importerIndex = -1;
+  assemblyNodeId = -1;
+  if (!actor)
+  {
+    return false;
+  }
+  for (std::size_t i = 0; i < this->Pimpl->Importers.size(); ++i)
+  {
+    const vtkF3DMetaImporter::ImporterInfo& info = this->Pimpl->Importers[i];
+    vtkActorCollection* actors = info.Importer ? info.Importer->GetImportedActors() : nullptr;
+    if (!actors || !info.DataAssembly)
+    {
+      continue;
+    }
+    const int flatActorId = actors->IsItemPresent(actor) - 1;
+    if (flatActorId < 0)
+    {
+      continue;
+    }
+    vtkDataAssembly* assembly = info.DataAssembly;
+    for (int nodeId : assembly->GetChildNodes(assembly->GetRootNode(), true))
+    {
+      if (assembly->GetAttributeOrDefault(nodeId, "flat_actor_id", -1) != flatActorId)
+      {
+        continue;
+      }
+      // MetaImporter collapses single-child wrapper nodes on load, so the node
+      // carrying flat_actor_id is normally hidden and the row the scene
+      // hierarchy draws for this actor is its outermost single-child ancestor
+      // that has a label. Select that row so the tree highlights it.
+      int rowNodeId = nodeId;
+      while (true)
+      {
+        const int parent = assembly->GetParent(rowNodeId);
+        if (parent <= 0 || assembly->GetNumberOfChildren(parent) != 1 ||
+          !assembly->HasAttribute(parent, "label"))
+        {
+          break;
+        }
+        rowNodeId = parent;
+      }
+      importerIndex = static_cast<int>(i);
+      assemblyNodeId = rowNodeId;
+      return true;
+    }
+  }
+  return false;
 }
 
 //----------------------------------------------------------------------------

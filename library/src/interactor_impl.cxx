@@ -23,6 +23,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <vtkActor.h>
 #include <vtkCallbackCommand.h>
 #include <vtkCamera.h>
 #include <vtkCellPicker.h>
@@ -40,12 +41,14 @@
 #include <vtksys/SystemTools.hxx>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <map>
 #include <numeric>
 #include <regex>
+#include <system_error>
 #include <vector>
 
 #include "camera.h"
@@ -1181,8 +1184,11 @@ interactor& interactor_impl::initCommands()
       if (auto* ren = measurementRenderer())
       {
         auto& state = ren->GetMeasurement();
-        state.InputUnit = parse(args[0]);
-        state.OutputUnit = args.size() == 2 ? parse(args[1]) : state.InputUnit;
+        const auto inputUnit = parse(args[0]);
+        const auto outputUnit = args.size() == 2 ? parse(args[1]) : inputUnit;
+        state.InputUnit = inputUnit;
+        state.OutputUnit = outputUnit;
+        ren->MarkMeasurementUnitExplicit();
       }
       this->Internals->RenderRequested = true;
     },
@@ -1397,6 +1403,143 @@ interactor& interactor_impl::initCommands()
     },
     command_documentation_t{
       "measure_report", "print current result, coordinates, units and measurement method" });
+
+  this->addCommand(
+    "mass_properties",
+    [measurementRenderer](const std::vector<std::string>& args)
+    {
+      if (args.size() > 1)
+      {
+        throw std::runtime_error(
+          "mass_properties: 参数过多，用法：mass_properties [density_kg_m3]");
+      }
+      std::optional<double> density;
+      if (args.size() == 1)
+      {
+        const std::string& text = args[0];
+        double value = 0.0;
+        const auto result = std::from_chars(
+          text.data(), text.data() + text.size(), value, std::chars_format::general);
+        if (text.empty() || result.ec != std::errc() || result.ptr != text.data() + text.size() ||
+          !std::isfinite(value) || value <= 0.0)
+        {
+          throw std::runtime_error("mass_properties: 密度必须为有限正数（kg/m^3）");
+        }
+        density = value;
+      }
+      vtkF3DRenderer* ren = measurementRenderer();
+      if (!ren)
+      {
+        throw std::runtime_error("mass_properties: 没有可用的视图");
+      }
+      F3DMassProperties::Result result;
+      std::string error;
+      if (!ren->EstimateMassProperties(density, result, error))
+      {
+        throw std::runtime_error(
+          "mass_properties: " + (error.empty() ? std::string("估算失败") : error));
+      }
+      nlohmann::json json;
+      json["volume_mm3"] = result.VolumeMm3;
+      json["surface_area_mm2"] = result.SurfaceAreaMm2;
+      json["centroid_mm"] =
+        std::vector<double>{ result.CentroidMm[0], result.CentroidMm[1], result.CentroidMm[2] };
+      if (result.HasDensity)
+      {
+        json["density_kg_m3"] = result.DensityKgPerM3;
+      }
+      else
+      {
+        json["density_kg_m3"] = nullptr;
+      }
+      if (result.HasMass)
+      {
+        json["mass_kg"] = result.MassKg;
+      }
+      else
+      {
+        json["mass_kg"] = nullptr;
+      }
+      if (result.HasDensity)
+      {
+        nlohmann::json inertia = nlohmann::json::object();
+        inertia["ixx"] = result.Ixx;
+        inertia["iyy"] = result.Iyy;
+        inertia["izz"] = result.Izz;
+        inertia["ixy"] = result.Ixy;
+        inertia["ixz"] = result.Ixz;
+        inertia["iyz"] = result.Iyz;
+        json["inertia_kg_mm2"] = inertia;
+      }
+      else
+      {
+        json["inertia_kg_mm2"] = nullptr;
+      }
+      log::info(json.dump());
+    },
+    command_documentation_t{ "mass_properties [density_kg_m3]",
+      "estimate volume, area, centroid and optional mass/inertia of the selected display mesh" });
+
+  this->addCommand(
+    "select_pick",
+    [this, measurementRenderer](const std::vector<std::string>& args)
+    {
+      int x = 0;
+      int y = 0;
+      auto parseStrictInt = [](const std::string& text, int& value)
+      {
+        if (text.empty())
+        {
+          return false;
+        }
+        const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+        return result.ec == std::errc() && result.ptr == text.data() + text.size();
+      };
+      if (args.size() != 2 || !parseStrictInt(args[0], x) || !parseStrictInt(args[1], y))
+      {
+        throw std::runtime_error("select_pick: 用法：select_pick x y（整数像素坐标）");
+      }
+      vtkF3DRenderer* ren = measurementRenderer();
+      if (!ren)
+      {
+        throw std::runtime_error("select_pick: 没有可用的视图");
+      }
+      vtkRenderWindow* window = this->Internals->Window.GetRenderWindow();
+      if (!window)
+      {
+        throw std::runtime_error("select_pick: 没有可用的视图");
+      }
+      this->Internals->Window.render();
+      const int* size = window->GetSize();
+      if (!size || size[0] <= 0 || size[1] <= 0 || x < 0 || y < 0 || x >= size[0] || y >= size[1])
+      {
+        throw std::runtime_error("select_pick: 坐标超出视口范围");
+      }
+      vtkF3DMetaImporter* importer = ren->GetMetaImporter();
+      if (!importer)
+      {
+        throw std::runtime_error("select_pick: 没有可用的模型");
+      }
+      vtkActor* modelActor = ren->PickModelActor(x, y);
+      if (!modelActor)
+      {
+        importer->ClearSelection();
+        ren->UpdateSelection(false);
+        this->Internals->RenderRequested = true;
+        return;
+      }
+      int importerIndex = -1;
+      int rowNodeId = -1;
+      if (!importer->FindNodeForActor(modelActor, importerIndex, rowNodeId))
+      {
+        throw std::runtime_error("select_pick: 无法将拾取到的对象映射到模型节点");
+      }
+      importer->SetSelectedNode(importerIndex, rowNodeId);
+      ren->UpdateSelection(false);
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "select_pick x y",
+      "select the model part at display pixel coordinates (origin bottom left)" });
 
   this->addCommand(
     "benchmark_cad",

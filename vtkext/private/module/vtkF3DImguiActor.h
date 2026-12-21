@@ -8,6 +8,8 @@
 #ifndef vtkF3DImguiActor_h
 #define vtkF3DImguiActor_h
 
+#include "F3DMassProperties.h"
+#include "vtkF3DRenderer.h"
 #include "vtkF3DUIActor.h"
 
 #include <memory>
@@ -167,6 +169,18 @@ private:
   BOMStatistics BOMStats;
   std::string BOMWarning;
   std::vector<int> BOMVisibleRows;
+
+  // Part properties mass estimation is only computed when the user presses
+  // the button. Results and the hand-typed density are cleared whenever the
+  // selection, model, units, actor matrix or explode state changes.
+  char MassDensity[64] = { 0 };
+  bool MassHasResult = false;
+  F3DMassProperties::Result MassResult;
+  std::string MassError;
+  bool MassSelectionStateInitialized = false;
+  vtkF3DRenderer::MassPropertiesSelectionState MassSelectionState;
+  bool MassStateInitialized = false;
+  vtkF3DRenderer::MassPropertiesState MassState;
 };
 
 #endif

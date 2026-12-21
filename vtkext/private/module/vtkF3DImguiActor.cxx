@@ -625,6 +625,75 @@ ProgressBarLayout ComputeProgressBarLayout(double fontScale, bool advanced, floa
     advanced ? (padding + lineHeight + padding + PROGRESS_BAR_THICKNESS) : barRowHeight;
   return { barRowHeight, windowHeight, padding };
 }
+
+constexpr std::string_view SW_CONVERSION_STATUS_PREFIX = "swconversion\x1f";
+
+struct SwConversionStatusView
+{
+  bool Active = false;
+  std::string File;
+  std::string Stage;
+};
+
+SwConversionStatusView ParseSwConversionStatus(const std::string& info)
+{
+  if (!info.starts_with(SW_CONVERSION_STATUS_PREFIX))
+  {
+    return {};
+  }
+  const std::string_view rest(info.data() + SW_CONVERSION_STATUS_PREFIX.size(),
+    info.size() - SW_CONVERSION_STATUS_PREFIX.size());
+  const size_t separator = rest.find('\x1f');
+  SwConversionStatusView view;
+  view.Active = true;
+  if (separator == std::string_view::npos)
+  {
+    view.File = std::string(rest);
+  }
+  else
+  {
+    view.File = std::string(rest.substr(0, separator));
+    view.Stage = std::string(rest.substr(separator + 1));
+  }
+  return view;
+}
+
+void RenderSwConversionOverlay(const std::string& info, double fontScale)
+{
+  const SwConversionStatusView status = ParseSwConversionStatus(info);
+  if (!status.Active)
+  {
+    return;
+  }
+  const ImGuiViewport* viewport = ImGui::GetMainViewport();
+  const float centerX = viewport->WorkPos.x + viewport->WorkSize.x * 0.5f;
+  const float availableWidth = std::max(180.0f, viewport->WorkSize.x - 24.0f);
+  ImGui::SetNextWindowPos(
+    ImVec2(centerX, viewport->WorkPos.y + 46.0f * static_cast<float>(fontScale)),
+    ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+  ImGui::SetNextWindowBgAlpha(0.92f);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(availableWidth, 1.0e9f));
+  const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
+    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+  if (ImGui::Begin("##SolidWorksConversion", nullptr, flags))
+  {
+    const float wrapWidth =
+      std::max(80.0f, availableWidth - ImGui::GetStyle().WindowPadding.x * 2.0f);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrapWidth);
+    ImGui::TextUnformatted(("正在转换：" + status.File).c_str());
+    ImGui::TextUnformatted((status.Stage.empty() ? "准备转换…" : status.Stage).c_str());
+    ImGui::PopTextWrapPos();
+    if (ImGui::SmallButton("取消 (Esc)"))
+    {
+      vtkOutputWindow::GetInstance()->InvokeEvent(
+        vtkF3DUserEvents::TriggerEvent, const_cast<char*>("cancel_sw_conversion"));
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("可继续旋转旧模型");
+  }
+  ImGui::End();
+}
 }
 
 vtkStandardNewMacro(vtkF3DImguiActor);
@@ -1452,6 +1521,7 @@ void vtkF3DImguiActor::RenderToolbar(vtkOpenGLRenderWindow* renWin)
     return;
   }
   const auto* viewport = ImGui::GetMainViewport();
+  ::RenderSwConversionOverlay(this->FileName, this->FontScale);
   if (viewport->WorkSize.x < 520.0f)
   {
     return;
@@ -2104,6 +2174,10 @@ void vtkF3DImguiActor::RenderDropZone()
 //----------------------------------------------------------------------------
 void vtkF3DImguiActor::RenderFileName()
 {
+  if (::ParseSwConversionStatus(this->FileName).Active)
+  {
+    return;
+  }
   if (!this->FileName.empty())
   {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();

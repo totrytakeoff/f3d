@@ -12,7 +12,7 @@ class AssemblyProgress:
         self.start = time.monotonic()
         self.last = None
         self.setting = os.environ.get("SWVIEW_PROGRESS", "auto")
-        self.gui = (self.setting not in ("0", "text") and sys.platform.startswith("linux")
+        self.gui = (self.setting not in ("0", "text", "pipe") and sys.platform.startswith("linux")
                     and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
                     and shutil.which("zenity"))
 

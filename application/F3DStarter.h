@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -122,12 +123,28 @@ private:
     int relativeIndex = 0, bool restoreCamera = false, bool forceClear = false);
 
   /**
+   * Results of asynchronous SolidWorks conversion, indexed by source path.
+   */
+  struct PreparedSwFiles
+  {
+    std::map<std::filesystem::path, std::filesystem::path> Display;
+    std::set<std::filesystem::path> Failed;
+  };
+
+  /**
    * Internal method used to load a provided file group into the scene.
    * Set clear to true to clear the scene first
    * GroupIdx is only used for display purposes of the filename
    */
-  bool LoadFileGroupInternal(
-    const std::vector<std::filesystem::path>& paths, bool clear, const std::string& groupIdx);
+  bool LoadFileGroupInternal(const std::vector<std::filesystem::path>& paths, bool clear,
+    const std::string& groupIdx, const PreparedSwFiles* prepared = nullptr);
+
+  /**
+   * Event-loop helpers for asynchronous SolidWorks conversion.
+   */
+  void PollAsyncSwConversion();
+  void FinishAsyncSwConversion();
+  bool CancelAsyncSwConversion(bool userInitiated);
 
   /**
    * Internal event loop that is triggered repeatedly to handle specific events:

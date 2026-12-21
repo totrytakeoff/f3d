@@ -13,6 +13,12 @@ convert_only=0
 if [ "$1" = --convert-only ]; then
   convert_only=1
   shift
+  case "${SWVIEW_PROGRESS:-auto}" in
+    auto|"")
+      SWVIEW_PROGRESS=pipe
+      export SWVIEW_PROGRESS
+      ;;
+  esac
 fi
 mode=${SWVIEW_MODE:-auto}
 file=""

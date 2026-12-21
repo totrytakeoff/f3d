@@ -8,6 +8,7 @@
 #include "F3DNSDelegate.h"
 #include "F3DOptionsTools.h"
 #include "F3DPluginsTools.h"
+#include "F3DSwConversion.h"
 #include "F3DSystemTools.h"
 
 #if F3D_MODULE_DMON
@@ -48,8 +49,12 @@
 #include <atomic>
 #include <cassert>
 #include <cctype>
+#include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -66,6 +71,22 @@
 #include <thread>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#ifdef ERROR
+#undef ERROR
+#endif
+#else
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+#ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
 #include <stdio.h>
@@ -75,62 +96,6 @@
 #endif
 
 namespace fs = std::filesystem;
-
-namespace
-{
-bool IsSolidWorks(const fs::path& path)
-{
-  auto ext = path.extension().string();
-  std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return std::tolower(c); });
-  return ext == ".sldprt" || ext == ".sldasm";
-}
-
-// Only the importer sees the display cache. Keep the CAD path for reload, state and file watching.
-fs::path ConvertSolidWorks(const fs::path& source)
-{
-  const auto input = fs::absolute(source).string();
-#ifdef _WIN32
-  const auto root = F3DSystemTools::GetApplicationPath().parent_path().parent_path();
-  const auto python = (root / "python/python.exe").string();
-  const auto launcher = (root / "share/f3d-clip/f3d_clip_win.py").string();
-  const char* command[] = { python.c_str(), "-X", "utf8", "-B", launcher.c_str(),
-    "--convert-only", input.c_str(), nullptr };
-#else
-  const auto launcher = f3d::utils::getEnv("F3D_CLIP_SWVIEW").value_or("/usr/bin/swview");
-  const char* command[] = { launcher.c_str(), "--convert-only", input.c_str(), nullptr };
-#endif
-  std::unique_ptr<vtksysProcess, decltype(&vtksysProcess_Delete)> process(
-    vtksysProcess_New(), vtksysProcess_Delete);
-  auto* proc = process.get();
-  if (!proc || !vtksysProcess_SetCommand(proc, command))
-  {
-    return {};
-  }
-  vtksysProcess_SetOption(proc, vtksysProcess_Option_HideWindow, 1);
-  vtksysProcess_Execute(proc);
-  std::string output;
-  char* data = nullptr;
-  int count = 0;
-  while (int channel = vtksysProcess_WaitForData(proc, &data, &count, nullptr))
-  {
-    if (channel == vtksysProcess_Pipe_STDOUT)
-    {
-      output.append(data, count);
-    }
-    else
-    {
-      std::cerr.write(data, count);
-    }
-  }
-  vtksysProcess_WaitForExit(proc, nullptr);
-  if (vtksysProcess_GetState(proc) == vtksysProcess_State_Exited &&
-    vtksysProcess_GetExitValue(proc) == 0 && fs::is_regular_file(output))
-  {
-    return output;
-  }
-  return {};
-}
-}
 
 // This pointer is used to retrieve the interactor in case an OS signal is handled
 f3d::interactor* GlobalInteractor = nullptr;
@@ -454,8 +419,13 @@ public:
     }
 
     nlohmann::ordered_json root = nlohmann::ordered_json::parse(content);
+    if (root.contains("options") && root.at("options").is_object())
+    {
+      // Keep temporary conversion status out of saved sessions.
+      root["options"]["ui.filename_info"] = this->CurrentFilenameInfo;
+    }
     // The library only knows the imported glTF. A saved session must survive cache eviction.
-    if (std::ranges::any_of(this->LoadedFiles, IsSolidWorks))
+    if (std::ranges::any_of(this->LoadedFiles, F3DSw::IsSolidWorks))
     {
       root["files"] = nlohmann::ordered_json::array();
       for (const auto& path : this->LoadedFiles)
@@ -1261,6 +1231,8 @@ public:
 
       interactor.removeBinding({mod_t::CTRL, "Q"});
       interactor.addBinding({.Bind = {mod_t::CTRL, "Q"}, .Commands = {"exit"}, .Group = "Others", .DocCallback = std::bind(docString, "Quit"), .Type = f3d::interactor::BindingType::OTHER, .Notify = true});
+      interactor.removeBinding({mod_t::NONE, "Escape"});
+      interactor.addBinding({.Bind = {mod_t::NONE, "Escape"}, .Commands = {"sw_escape"}, .Group = "Others", .DocCallback = std::bind(docString, "Cancel SolidWorks conversion or toggle console"), .Type = f3d::interactor::BindingType::OTHER, .Notify = true});
       // clang-format on
 
       f3d::log::debug("Adding config defined bindings if any: ");
@@ -1438,6 +1410,266 @@ public:
   };
   WindowGeometry LastWindowGeometry;
 
+  struct PendingSwRequest
+  {
+    std::vector<fs::path> Paths;
+    bool Clear = false;
+    std::string GroupIdx;
+    int GroupIndex = -1;
+    std::optional<f3d::camera_state_t> RestoreCamera;
+    std::vector<fs::path> Sources;
+    size_t NextSource = 0;
+    size_t TotalSources = 0;
+    size_t CurrentOrdinal = 0;
+    fs::path CurrentSource;
+    std::shared_ptr<F3DSw::ConversionTask> Task;
+    std::map<fs::path, fs::path> Display;
+    std::set<fs::path> Failed;
+    std::string LastStage;
+    std::string DisplayedStage;
+    bool HasDisplayed = false;
+    std::chrono::steady_clock::time_point LastUiUpdate{};
+  };
+
+  void UpdateSwProgressUi(PendingSwRequest& request, const std::string& stage, bool force)
+  {
+    if (!this->Engine)
+    {
+      return;
+    }
+    const std::string cleanStage =
+      F3DSw::SanitizeStatusField(stage.empty() ? "准备转换…" : stage);
+    if (!force && request.HasDisplayed && request.DisplayedStage == cleanStage)
+    {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && request.HasDisplayed &&
+      now - request.LastUiUpdate < std::chrono::milliseconds(100))
+    {
+      return;
+    }
+    request.DisplayedStage = cleanStage;
+    request.HasDisplayed = true;
+    request.LastUiUpdate = now;
+
+    std::string name = request.CurrentSource.filename().string();
+    if (request.TotalSources > 1)
+    {
+      name = "(" + std::to_string(request.CurrentOrdinal) + "/" +
+        std::to_string(request.TotalSources) + ") " + name;
+    }
+    name = F3DSw::SanitizeStatusField(std::move(name));
+    if (name.empty())
+    {
+      name = "SolidWorks";
+    }
+    f3d::options& options = this->Engine->getOptions();
+    options.ui.filename_info = F3DSw::EncodeStatus(name, request.DisplayedStage);
+    if (!this->AppOptions.NoRender)
+    {
+      this->Engine->getWindow().setWindowName(
+        "正在转换 " + name + " · " + request.DisplayedStage + " - " + F3D::AppName);
+      this->Engine->getInteractor().requestRender();
+    }
+  }
+
+  void RestoreLoadedUi()
+  {
+    if (!this->Engine)
+    {
+      return;
+    }
+    this->Engine->getOptions().ui.filename_info = this->CurrentFilenameInfo;
+    if (!this->AppOptions.NoRender)
+    {
+      this->Engine->getWindow().setWindowName(
+        this->CurrentWindowTitle.empty() ? F3D::AppTitle : this->CurrentWindowTitle);
+    }
+  }
+
+  void NormalizeCurrentFilesGroupIndex()
+  {
+    const int size = static_cast<int>(this->FilesGroups.size());
+    if (size == 0)
+    {
+      this->CurrentFilesGroupIndex = -1;
+    }
+    else if (this->CurrentFilesGroupIndex >= size)
+    {
+      this->CurrentFilesGroupIndex = size - 1;
+    }
+    else if (this->CurrentFilesGroupIndex < -1)
+    {
+      this->CurrentFilesGroupIndex = -1;
+    }
+  }
+
+  void ClearLoadedModel()
+  {
+    if (this->Engine)
+    {
+      f3d::options& options = this->Engine->getOptions();
+      options.ui.filename_info = "";
+      options.ui.drop_zone.enable = options.ui.drop_zone.show_logo = true;
+      this->Engine->getScene().clear();
+    }
+    this->LoadedFiles.clear();
+    this->CurrentFilenameInfo.clear();
+    this->CurrentWindowTitle = F3D::AppTitle;
+#if F3D_MODULE_DMON
+    std::map<fs::path, dmon_watch_id> staleWatches;
+    {
+      const std::scoped_lock lock(this->FilesToWatchMutex);
+      this->FilesToWatch.clear();
+      this->ReloadFileRequested = false;
+      staleWatches.swap(this->FolderWatchIds);
+    }
+    for (auto& entry : staleWatches)
+    {
+      if (entry.second.id > 0)
+      {
+        dmon_unwatch(entry.second);
+      }
+    }
+#endif
+  }
+
+  bool StartNextSwSource(PendingSwRequest& request)
+  {
+    while (request.NextSource < request.Sources.size())
+    {
+      const fs::path source = request.Sources[request.NextSource];
+      request.CurrentSource = source;
+      request.CurrentOrdinal = request.NextSource + 1;
+      ++request.NextSource;
+      auto task = std::make_shared<F3DSw::ConversionTask>(F3DSw::BuildConvertCommand(source));
+      if (!task->Start())
+      {
+        task->Shutdown();
+        request.Failed.insert(source);
+        f3d::log::error("SolidWorks conversion failed: ", source.string());
+        continue;
+      }
+      request.Task = task;
+      this->SwTasks.push_back(task);
+      request.LastStage.clear();
+      request.DisplayedStage.clear();
+      request.HasDisplayed = false;
+      this->UpdateSwProgressUi(request, "", true);
+      return true;
+    }
+    request.Task.reset();
+    return false;
+  }
+
+  bool StartAsyncSwLoad(const std::vector<fs::path>& paths, bool clear,
+    const std::string& groupIdx, int groupIndex,
+    std::optional<f3d::camera_state_t> restoreCamera)
+  {
+    auto request = std::make_unique<PendingSwRequest>();
+    request->Paths = paths;
+    request->Clear = clear;
+    request->GroupIdx = groupIdx;
+    request->GroupIndex = groupIndex;
+    request->RestoreCamera = std::move(restoreCamera);
+    for (const fs::path& path : paths)
+    {
+      if (!F3DSw::IsSolidWorks(path) || path == F3D_PIPED)
+      {
+        continue;
+      }
+      std::error_code ec;
+      if (!fs::is_regular_file(path, ec) || ec)
+      {
+        // Missing or unreadable files are reported by the regular load path.
+        continue;
+      }
+      if (this->AppOptions.MaxSize.has_value())
+      {
+        static constexpr int BYTES_IN_MIB = 1048576;
+        const auto size = fs::file_size(path, ec);
+        if (!ec && size > static_cast<std::uintmax_t>(this->AppOptions.MaxSize.value() * BYTES_IN_MIB))
+        {
+          continue;
+        }
+      }
+      request->Sources.push_back(path);
+    }
+    if (request->Sources.empty())
+    {
+      // No convertible source: let the regular path report missing or oversized files.
+      return false;
+    }
+    request->TotalSources = request->Sources.size();
+    this->PendingSw = std::move(request);
+    if (!this->StartNextSwSource(*this->PendingSw))
+    {
+      this->UpdateSwProgressUi(*this->PendingSw, "", true);
+    }
+    return true;
+  }
+
+  bool CancelPendingSw()
+  {
+    if (!this->PendingSw)
+    {
+      return false;
+    }
+    auto request = std::move(this->PendingSw);
+    if (request->Task)
+    {
+      request->Task->Cancel();
+    }
+    this->RestoreLoadedUi();
+    return true;
+  }
+
+  void CleanupFinishedSwTasks()
+  {
+    const std::shared_ptr<F3DSw::ConversionTask> active =
+      this->PendingSw ? this->PendingSw->Task : nullptr;
+    std::erase_if(this->SwTasks,
+      [&active](const std::shared_ptr<F3DSw::ConversionTask>& task)
+      {
+        if (task == active || !task->IsFinished())
+        {
+          return false;
+        }
+        task->Shutdown();
+        return true;
+      });
+  }
+
+  void ShutdownSwTasks()
+  {
+    if (this->PendingSw)
+    {
+      if (this->PendingSw->Task)
+      {
+        this->PendingSw->Task->Cancel();
+      }
+      this->PendingSw.reset();
+    }
+    for (auto& task : this->SwTasks)
+    {
+      task->Cancel();
+    }
+    for (auto& task : this->SwTasks)
+    {
+      task->Shutdown();
+    }
+    this->SwTasks.clear();
+  }
+
+  bool InteractiveMode = false;
+  bool SuppressAsyncLoad = false;
+  std::string CurrentFilenameInfo;
+  std::string CurrentWindowTitle;
+  std::optional<f3d::camera_state_t> PendingCameraRestore;
+  std::unique_ptr<PendingSwRequest> PendingSw;
+  std::vector<std::shared_ptr<F3DSw::ConversionTask>> SwTasks;
+
   F3DOptionsTools::OptionsEntries CachedOptionsEntries;
   F3DOptionsTools::OptionsEntries StatefileOptionsEntries;
   F3DOptionsTools::OptionsEntries RuntimeStatefileOptionsEntries;
@@ -1478,6 +1710,10 @@ F3DStarter::F3DStarter()
 //----------------------------------------------------------------------------
 F3DStarter::~F3DStarter()
 {
+  if (this->Internals)
+  {
+    this->Internals->ShutdownSwTasks();
+  }
 #if F3D_MODULE_DMON
   // deinit dmon
   dmon_deinit();
@@ -2163,7 +2399,11 @@ int F3DStarter::Start(int argc, char** argv)
         this->Internals->RecordWindowGeometry();
 
         interactor.setEventLoopUserCallback([this](f3d::interactor_state_t) { this->EventLoop(); });
+        this->Internals->InteractiveMode = true;
         interactor.start(deltaTime);
+        this->Internals->InteractiveMode = false;
+        this->Internals->CancelPendingSw();
+        this->Internals->ShutdownSwTasks();
         if (!this->Internals->AppOptions.NoCache)
         {
           this->Internals->CacheWindowGeometry();
@@ -2199,6 +2439,7 @@ void F3DStarter::LoadFileGroup(int index, bool relativeIndex, bool forceClear)
     groupIndex = -1;
   }
 
+  this->CancelAsyncSwConversion(false);
   if (groupIndex >= 0)
   {
     // Clear only if we change the group to load
@@ -2208,21 +2449,33 @@ void F3DStarter::LoadFileGroup(int index, bool relativeIndex, bool forceClear)
     // XXX: Each group contains at least one path
     const std::string groupIdx = "(" + std::to_string(groupIndex + 1) + "/" +
       std::to_string(this->Internals->FilesGroups.size()) + ")";
-    if (!this->LoadFileGroupInternal(
-          this->Internals->FilesGroups[groupIndex].second, clear, groupIdx))
+    const std::vector<fs::path>& paths = this->Internals->FilesGroups[groupIndex].second;
+    if (this->Internals->InteractiveMode && !this->Internals->SuppressAsyncLoad &&
+      std::ranges::any_of(paths, F3DSw::IsSolidWorks))
     {
-      if (this->Internals->CurrentFilesGroupIndex >= size)
+      auto restoreCamera = std::move(this->Internals->PendingCameraRestore);
+      this->Internals->PendingCameraRestore.reset();
+      if (this->Internals->StartAsyncSwLoad(
+            paths, clear, groupIdx, groupIndex, std::move(restoreCamera)))
       {
-        this->Internals->CurrentFilesGroupIndex = -1;
+        return;
       }
+    }
+    if (!this->LoadFileGroupInternal(paths, clear, groupIdx))
+    {
+      this->Internals->NormalizeCurrentFilesGroupIndex();
       return;
     }
     this->Internals->CurrentFilesGroupIndex = groupIndex;
 
     if (this->Internals->AppOptions.RemoveEmptyFileGroups && this->Internals->LoadedFiles.empty())
     {
-      this->Internals->FilesGroups.erase(
-        this->Internals->FilesGroups.begin() + this->Internals->CurrentFilesGroupIndex);
+      const int index = this->Internals->CurrentFilesGroupIndex;
+      if (index >= 0 && index < static_cast<int>(this->Internals->FilesGroups.size()))
+      {
+        this->Internals->FilesGroups.erase(this->Internals->FilesGroups.begin() + index);
+      }
+      this->Internals->NormalizeCurrentFilesGroupIndex();
       this->LoadRelativeFileGroup(0, false, true);
     }
   }
@@ -2234,9 +2487,64 @@ void F3DStarter::LoadFileGroup(int index, bool relativeIndex, bool forceClear)
 }
 
 //----------------------------------------------------------------------------
-bool F3DStarter::LoadFileGroupInternal(
-  const std::vector<fs::path>& paths, bool clear, const std::string& groupIdx)
+bool F3DStarter::LoadFileGroupInternal(const std::vector<fs::path>& paths, bool clear,
+  const std::string& groupIdx, const PreparedSwFiles* prepared)
 {
+  if (prepared != nullptr)
+  {
+    bool loadable = false;
+    bool swFailure = false;
+    for (const fs::path& path : paths)
+    {
+      if (path == F3D_PIPED)
+      {
+        loadable = true;
+        continue;
+      }
+      std::error_code ec;
+      if (F3DSw::IsSolidWorks(path))
+      {
+        const auto it = prepared->Display.find(path);
+        if (it != prepared->Display.end() && fs::is_regular_file(path, ec) && !ec &&
+          fs::is_regular_file(it->second, ec) && !ec)
+        {
+          loadable = true;
+        }
+        else
+        {
+          swFailure = true;
+        }
+      }
+      else if (fs::exists(path, ec) && !ec)
+      {
+        loadable = true;
+      }
+    }
+    if (!loadable && swFailure)
+    {
+      // Fail before touching options, dynamic option entries, animation or scene state.
+      for (const fs::path& path : paths)
+      {
+        if (F3DSw::IsSolidWorks(path) &&
+          (!prepared->Display.contains(path) || prepared->Failed.contains(path)))
+        {
+          f3d::log::error("SolidWorks conversion failed: ", path.string());
+        }
+      }
+      this->Internals->Engine->getOptions().ui.filename_info =
+        this->Internals->CurrentFilenameInfo;
+      if (!this->Internals->AppOptions.NoRender)
+      {
+        this->Internals->Engine->getInteractor().triggerNotification("SolidWorks conversion failed");
+        this->Internals->Engine->getInteractor().requestRender();
+      }
+      return false;
+    }
+  }
+
+  const f3d::options previousOptions = this->Internals->Engine->getOptions();
+  const std::string previousWindowTitle = this->Internals->CurrentWindowTitle;
+
   // Make sure the animation is stopped before trying to load any file
   if (!this->Internals->AppOptions.NoRender)
   {
@@ -2298,15 +2606,13 @@ bool F3DStarter::LoadFileGroupInternal(
   std::set<fs::path> watchPaths;
   bool conversionFailed = false;
 
-#if F3D_MODULE_DMON
-  // In the main thread, we only need to guard writing
-  const std::scoped_lock lock(this->Internals->FilesToWatchMutex);
-#endif
-
   const auto clearScene = [&]()
   {
     scene.clear();
     this->Internals->LoadedFiles.clear();
+#if F3D_MODULE_DMON
+    const std::scoped_lock lock(this->Internals->FilesToWatchMutex);
+#endif
     this->Internals->FilesToWatch.clear();
   };
 
@@ -2370,7 +2676,7 @@ bool F3DStarter::LoadFileGroupInternal(
 
         try
         {
-          const bool sw = IsSolidWorks(tmpPath);
+          const bool sw = F3DSw::IsSolidWorks(tmpPath);
           const auto availability = sw ? f3d::file_availability::SUPPORTED : scene.supports(tmpPath);
           if (!fs::exists(tmpPath))
           {
@@ -2390,7 +2696,38 @@ bool F3DStarter::LoadFileGroupInternal(
             }
             else
             {
-              const auto display = sw ? ConvertSolidWorks(tmpPath) : tmpPath;
+              fs::path display;
+              if (sw && prepared)
+              {
+                if (prepared->Failed.contains(tmpPath))
+                {
+                  f3d::log::error("SolidWorks conversion failed: ", tmpPath.string());
+                  conversionFailed = true;
+                  continue;
+                }
+                const auto displayIt = prepared->Display.find(tmpPath);
+                if (displayIt != prepared->Display.end())
+                {
+                  display = displayIt->second;
+                  if (display.empty() || !fs::is_regular_file(display))
+                  {
+                    f3d::log::error("SolidWorks conversion failed: ", tmpPath.string());
+                    conversionFailed = true;
+                    continue;
+                  }
+                }
+                else
+                {
+                  // A prepared async load must never fall back to synchronous conversion.
+                  f3d::log::error("SolidWorks conversion failed: ", tmpPath.string());
+                  conversionFailed = true;
+                  continue;
+                }
+              }
+              else
+              {
+                display = sw ? F3DSw::RunConversionSync(tmpPath) : tmpPath;
+              }
               if (display.empty())
               {
                 f3d::log::error("SolidWorks conversion failed: ", tmpPath.string());
@@ -2438,7 +2775,7 @@ bool F3DStarter::LoadFileGroupInternal(
         }
         catch (const fs::filesystem_error& ex)
         {
-          conversionFailed |= IsSolidWorks(tmpPath);
+          conversionFailed |= F3DSw::IsSolidWorks(tmpPath);
           f3d::log::error("Error loading file: ", ex.what());
         }
       }
@@ -2446,11 +2783,19 @@ bool F3DStarter::LoadFileGroupInternal(
 
     if (conversionFailed && localPaths.empty())
     {
-      dynamicOptions.ui.drop_zone.enable = this->Internals->LoadedFiles.empty();
-      dynamicOptions.ui.filename_info = "SolidWorks conversion failed";
+      // Preserve the previous model, options and file-group index when a load fails.
+      this->Internals->Engine->setOptions(previousOptions);
+      f3d::options& restoredOptions = this->Internals->Engine->getOptions();
+      restoredOptions.ui.drop_zone.enable = this->Internals->LoadedFiles.empty();
+      restoredOptions.ui.filename_info = this->Internals->CurrentFilenameInfo;
       if (!this->Internals->AppOptions.NoRender)
       {
-        this->Internals->Engine->getInteractor().triggerNotification(dynamicOptions.ui.filename_info);
+        this->Internals->Engine->getWindow().setWindowName(previousWindowTitle.empty()
+            ? F3D::AppTitle
+            : previousWindowTitle);
+        this->Internals->Engine->getInteractor().triggerNotification(
+          "SolidWorks conversion failed");
+        this->Internals->Engine->getInteractor().requestRender();
       }
       return false;
     }
@@ -2458,7 +2803,12 @@ bool F3DStarter::LoadFileGroupInternal(
     {
       clearScene();
     }
-    this->Internals->FilesToWatch.insert(watchPaths.begin(), watchPaths.end());
+#if F3D_MODULE_DMON
+    {
+      const std::scoped_lock lock(this->Internals->FilesToWatchMutex);
+      this->Internals->FilesToWatch.insert(watchPaths.begin(), watchPaths.end());
+    }
+#endif
     this->Internals->UpdateBindings(configPaths);
 
     if (!localPaths.empty())
@@ -2567,7 +2917,12 @@ bool F3DStarter::LoadFileGroupInternal(
   if (this->Internals->AppOptions.Watch)
   {
     // Recover all parents paths in a set
-    const std::set<fs::path> parentPaths = F3DInternals::ParentPaths(this->Internals->FilesToWatch);
+    std::set<fs::path> filesToWatch;
+    {
+      const std::scoped_lock lock(this->Internals->FilesToWatchMutex);
+      filesToWatch = this->Internals->FilesToWatch;
+    }
+    const std::set<fs::path> parentPaths = F3DInternals::ParentPaths(filesToWatch);
 
     // Unwatch and erase paths that should not be watched anymore
     for (auto it = this->Internals->FolderWatchIds.begin();
@@ -2604,7 +2959,8 @@ bool F3DStarter::LoadFileGroupInternal(
   {
     if (!filenameInfo.empty())
     {
-      this->Internals->Engine->getWindow().setWindowName(filenameInfo + " - " + F3D::AppName);
+      this->Internals->CurrentWindowTitle = filenameInfo + " - " + F3D::AppName;
+      this->Internals->Engine->getWindow().setWindowName(this->Internals->CurrentWindowTitle);
     }
 
     if (dynamicOptions.scene.camera.index.has_value())
@@ -2625,12 +2981,13 @@ bool F3DStarter::LoadFileGroupInternal(
   f3d::options& options = this->Internals->Engine->getOptions();
   options.ui.drop_zone.enable = options.ui.drop_zone.show_logo =
     this->Internals->LoadedFiles.empty();
-  if (std::ranges::any_of(sourcePaths, IsSolidWorks) &&
+  if (std::ranges::any_of(sourcePaths, F3DSw::IsSolidWorks) &&
     !dynamicOptionsDict.contains("ui.scene_hierarchy.enable"))
   {
     options.ui.scene_hierarchy.enable = true;
   }
   options.ui.filename_info = filenameInfo;
+  this->Internals->CurrentFilenameInfo = filenameInfo;
   return true;
 }
 
@@ -2885,6 +3242,7 @@ void F3DStarter::ApplyStatefile(const std::map<std::string, std::string>& statef
   const std::optional<std::pair<int, int>>& statefileWindowSize,
   const std::optional<std::pair<int, int>>& statefileWindowPosition)
 {
+  this->CancelAsyncSwConversion(false);
   this->Internals->Engine->setOptions(this->Internals->LibOptions);
   this->Internals->DynamicOptionsEntries.clear();
 
@@ -2919,6 +3277,8 @@ void F3DStarter::ApplyStatefile(const std::map<std::string, std::string>& statef
   }
 
   this->Internals->FilesGroups.clear();
+  const bool previousSuppressAsync = this->Internals->SuppressAsyncLoad;
+  this->Internals->SuppressAsyncLoad = true;
   if (statefileFileGroups.has_value())
   {
     // Restore the exact file group structure, including groups that were not loaded
@@ -2940,6 +3300,7 @@ void F3DStarter::ApplyStatefile(const std::map<std::string, std::string>& statef
     }
     this->LoadFileGroup(0, false, true);
   }
+  this->Internals->SuppressAsyncLoad = previousSuppressAsync;
 
   this->Internals->ConsumeStatefileCameraOptions();
 
@@ -3046,17 +3407,17 @@ int F3DStarter::AddFile(const fs::path& path, bool quiet)
 //----------------------------------------------------------------------------
 bool F3DStarter::LoadRelativeFileGroup(int index, bool restoreCamera, bool forceClear)
 {
-
+  std::optional<f3d::camera_state_t> camState;
   if (restoreCamera)
   {
-    f3d::camera& cam = this->Internals->Engine->getWindow().getCamera();
-    const auto camState = cam.getState();
-    this->LoadFileGroup(index, true, forceClear);
-    cam.setState(camState);
+    camState = this->Internals->Engine->getWindow().getCamera().getState();
   }
-  else
+  this->Internals->PendingCameraRestore = camState;
+  this->LoadFileGroup(index, true, forceClear);
+  this->Internals->PendingCameraRestore.reset();
+  if (camState.has_value())
   {
-    this->LoadFileGroup(index, true, forceClear);
+    this->Internals->Engine->getWindow().getCamera().setState(*camState);
   }
 
   this->Internals->Engine->getInteractor().requestRender();
@@ -3073,13 +3434,191 @@ void F3DStarter::EventLoop()
   {
     this->LoadRelativeFileGroup(0, true, true);
     this->Internals->ReloadFileRequested = false;
-    this->Internals->Engine->getInteractor().triggerNotification("File Group Reloaded");
+    if (!this->Internals->PendingSw)
+    {
+      this->Internals->Engine->getInteractor().triggerNotification("File Group Reloaded");
+    }
   }
+
+  this->PollAsyncSwConversion();
+}
+
+//----------------------------------------------------------------------------
+bool F3DStarter::CancelAsyncSwConversion(bool userInitiated)
+{
+  const fs::path source =
+    this->Internals->PendingSw ? this->Internals->PendingSw->CurrentSource : fs::path();
+  const bool cancelled = this->Internals->CancelPendingSw();
+  if (cancelled)
+  {
+    if (userInitiated)
+    {
+      if (source.empty())
+      {
+        f3d::log::info("SolidWorks conversion cancelled");
+      }
+      else
+      {
+        f3d::log::info("SolidWorks conversion cancelled: ", source.string());
+      }
+      if (!this->Internals->AppOptions.NoRender)
+      {
+        this->Internals->Engine->getInteractor().triggerNotification("已取消 SolidWorks 转换");
+      }
+    }
+    this->Internals->Engine->getInteractor().requestRender();
+  }
+  else if (userInitiated)
+  {
+    f3d::log::info("No SolidWorks conversion in progress");
+  }
+  return cancelled;
+}
+
+//----------------------------------------------------------------------------
+void F3DStarter::PollAsyncSwConversion()
+{
+  F3DInternals* internals = this->Internals.get();
+  if (!internals->PendingSw)
+  {
+    internals->CleanupFinishedSwTasks();
+    return;
+  }
+
+  F3DInternals::PendingSwRequest& request = *internals->PendingSw;
+  if (request.Task)
+  {
+    if (!request.Task->IsFinished())
+    {
+      const std::string stage = request.Task->GetLatestStatus();
+      if (!stage.empty())
+      {
+        request.LastStage = stage;
+      }
+      internals->UpdateSwProgressUi(request, request.LastStage, false);
+      return;
+    }
+
+    std::shared_ptr<F3DSw::ConversionTask> task = request.Task;
+    request.Task.reset();
+    std::string output = task->GetStdOut();
+    while (!output.empty() && (output.back() == '\n' || output.back() == '\r'))
+    {
+      output.pop_back();
+    }
+    bool ok = !task->WasCancelled() && task->GetExitCode() == 0;
+    fs::path display;
+    if (ok && !output.empty())
+    {
+      std::error_code ec;
+      display = fs::path(output);
+      if (!fs::is_regular_file(display, ec) || ec)
+      {
+        ok = false;
+      }
+    }
+    else
+    {
+      ok = false;
+    }
+    if (ok)
+    {
+      request.Display[request.CurrentSource] = display;
+    }
+    else
+    {
+      request.Failed.insert(request.CurrentSource);
+      if (!task->WasCancelled())
+      {
+        f3d::log::error("SolidWorks conversion failed: ", request.CurrentSource.string());
+      }
+    }
+  }
+
+  if (internals->StartNextSwSource(request))
+  {
+    return;
+  }
+  this->FinishAsyncSwConversion();
+  internals->CleanupFinishedSwTasks();
+}
+
+//----------------------------------------------------------------------------
+void F3DStarter::FinishAsyncSwConversion()
+{
+  std::unique_ptr<F3DInternals::PendingSwRequest> pending =
+    std::move(this->Internals->PendingSw);
+  if (!pending)
+  {
+    return;
+  }
+
+  this->Internals->RestoreLoadedUi();
+  const int size = static_cast<int>(this->Internals->FilesGroups.size());
+  const int previousGroupIndex = this->Internals->CurrentFilesGroupIndex;
+  const bool validGroup = pending->GroupIndex >= 0 && pending->GroupIndex < size &&
+    this->Internals->FilesGroups[pending->GroupIndex].second == pending->Paths;
+  if (!validGroup)
+  {
+    f3d::log::warn("Discarding SolidWorks conversion result for a changed file group");
+    this->Internals->Engine->getInteractor().requestRender();
+    this->Internals->CleanupFinishedSwTasks();
+    return;
+  }
+  for (auto it = pending->Display.begin(); it != pending->Display.end();)
+  {
+    std::error_code ec;
+    if (!fs::is_regular_file(it->first, ec) || ec)
+    {
+      pending->Failed.insert(it->first);
+      it = pending->Display.erase(it);
+    }
+    else
+    {
+      ++it;
+    }
+  }
+  PreparedSwFiles prepared;
+  prepared.Display = std::move(pending->Display);
+  prepared.Failed = std::move(pending->Failed);
+  const bool ok =
+    this->LoadFileGroupInternal(pending->Paths, pending->Clear, pending->GroupIdx, &prepared);
+  if (ok)
+  {
+    this->Internals->CurrentFilesGroupIndex = pending->GroupIndex;
+    if (pending->RestoreCamera.has_value())
+    {
+      this->Internals->Engine->getWindow().getCamera().setState(*pending->RestoreCamera);
+    }
+    if (this->Internals->AppOptions.RemoveEmptyFileGroups && this->Internals->LoadedFiles.empty())
+    {
+      const int index = this->Internals->CurrentFilesGroupIndex;
+      if (index >= 0 && index < static_cast<int>(this->Internals->FilesGroups.size()))
+      {
+        this->Internals->FilesGroups.erase(this->Internals->FilesGroups.begin() + index);
+      }
+      this->Internals->NormalizeCurrentFilesGroupIndex();
+      this->LoadRelativeFileGroup(0, false, true);
+    }
+  }
+  else
+  {
+    const int groupCount = static_cast<int>(this->Internals->FilesGroups.size());
+    if (previousGroupIndex >= 0 && previousGroupIndex < groupCount)
+    {
+      this->Internals->CurrentFilesGroupIndex = previousGroupIndex;
+    }
+    this->Internals->NormalizeCurrentFilesGroupIndex();
+    this->Internals->RestoreLoadedUi();
+  }
+  this->Internals->Engine->getInteractor().requestRender();
+  this->Internals->CleanupFinishedSwTasks();
 }
 
 //----------------------------------------------------------------------------
 void F3DStarter::ResetWindowName()
 {
+  this->Internals->CurrentWindowTitle = F3D::AppTitle;
   f3d::window& window = this->Internals->Engine->getWindow();
   window.setWindowName(F3D::AppTitle).setIcon(F3DIcon, sizeof(F3DIcon));
 }
@@ -3211,7 +3750,7 @@ void F3DStarter::AddCommands()
           if (filenameStartsWithPattern(path.filename().string()))
           {
             // filter out candidate files with the unsupported extensions
-            if (fs::is_regular_file(path) && !IsSolidWorks(path) &&
+            if (fs::is_regular_file(path) && !F3DSw::IsSolidWorks(path) &&
               supportedExtensions.find(path.extension().string()) == supportedExtensions.end())
             {
               continue;
@@ -3274,7 +3813,8 @@ void F3DStarter::AddCommands()
     return candidates;
   };
 
-  interactor.addCommand("print_config_info",
+  interactor.addCommand(
+    "print_config_info",
     [this](const std::vector<std::string>&)
     {
       auto parsed = F3DConfigFileTools::ReadConfigFiles(this->Internals->UserConfig);
@@ -3282,18 +3822,48 @@ void F3DStarter::AddCommands()
     });
 
   interactor.addCommand(
+    "cancel_sw_conversion",
+    [this](const std::vector<std::string>&) { this->CancelAsyncSwConversion(true); },
+    f3d::interactor::command_documentation_t{
+      "cancel_sw_conversion", "cancel the running SolidWorks conversion" });
+
+  interactor.addCommand(
+    "sw_escape",
+    [this](const std::vector<std::string>&)
+    {
+      if (!this->CancelAsyncSwConversion(true))
+      {
+        this->Internals->Engine->getInteractor().triggerCommand("toggle ui.console");
+      }
+    },
+    f3d::interactor::command_documentation_t{
+      "sw_escape", "cancel a running SolidWorks conversion, otherwise toggle the console" });
+
+  interactor.addCommand(
     "remove_current_file_group",
     [this](const std::vector<std::string>&)
     {
-      if (this->Internals->CurrentFilesGroupIndex >= 0)
+      const int index = this->Internals->CurrentFilesGroupIndex;
+      if (index >= 0 && index < static_cast<int>(this->Internals->FilesGroups.size()))
       {
+        this->CancelAsyncSwConversion(false);
         if (!this->Internals->AppOptions.NoRender)
         {
           this->Internals->Engine->getScene().getAnimation().stop();
         }
-        this->Internals->FilesGroups.erase(
-          this->Internals->FilesGroups.begin() + this->Internals->CurrentFilesGroupIndex);
-        this->LoadRelativeFileGroup(0, false, true);
+        this->Internals->FilesGroups.erase(this->Internals->FilesGroups.begin() + index);
+        this->Internals->NormalizeCurrentFilesGroupIndex();
+        // The removed group's model must not survive as if it were the next group's source.
+        this->Internals->ClearLoadedModel();
+        this->ResetWindowName();
+        if (!this->Internals->FilesGroups.empty())
+        {
+          this->LoadRelativeFileGroup(0, false, true);
+        }
+        else
+        {
+          this->Internals->Engine->getInteractor().requestRender();
+        }
       }
     },
     f3d::interactor::command_documentation_t{ "remove_current_file_group",
@@ -3303,6 +3873,7 @@ void F3DStarter::AddCommands()
     "remove_file_groups",
     [this](const std::vector<std::string>&)
     {
+      this->CancelAsyncSwConversion(false);
       if (!this->Internals->AppOptions.NoRender)
       {
         this->Internals->Engine->getScene().getAnimation().stop();

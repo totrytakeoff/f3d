@@ -226,6 +226,8 @@ def main() -> int:
     args = sys.argv[1:]
     if args[:1] == ["--convert-only"]:
         from contextlib import redirect_stdout
+        if os.environ.get("SWVIEW_PROGRESS", "auto") in ("", "auto"):
+            os.environ["SWVIEW_PROGRESS"] = "pipe"
         source, mode, appearance, _ = parse_sw_args(args[1:])
         with redirect_stdout(sys.stderr):
             gltf = convert_sw(source, mode, appearance)

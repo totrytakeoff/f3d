@@ -25,7 +25,7 @@ void Near(double a, double b, const char* name)
 }
 Sample Point(double x, double y, double z)
 {
-  return { { x, y, z }, {}, "fixture", "Coordinates" };
+  return { { x, y, z }, {}, "fixture", "Coordinates", {} };
 }
 }
 int main()
@@ -88,12 +88,12 @@ int main()
   }
   Check(!FitCircle(ring).Valid, "ellipse rejected as circle");
   state.SetMode(Mode::Planes);
-  state.AddPoint({ { 0, 0, 0 }, { 0, 0, 1 }, "Plane A" });
-  state.AddPoint({ { 100, 100, 7 }, { 0, 0, -1 }, "Plane B" });
+  state.AddPoint({ { 0, 0, 0 }, { 0, 0, 1 }, "Plane A", "表面", {} });
+  state.AddPoint({ { 100, 100, 7 }, { 0, 0, -1 }, "Plane B", "表面", {} });
   Near(state.Value.Length, 7, "plane offset ignores tangential spacing");
   Near(state.Value.Degrees, 0, "antiparallel normals same plane direction");
   state.ReplacePoint = 1;
-  state.AddPoint({ { 0, 0, 0 }, { 1, 0, 0 }, "Plane C" });
+  state.AddPoint({ { 0, 0, 0 }, { 1, 0, 0 }, "Plane C", "表面", {} });
   Check(state.Value.HasAngle && !state.Value.HasLength, "nonparallel planes have no constant gap");
   Near(state.Value.Degrees, 90, "plane angle");
   const Triangle a = { Vec{ -2, -2, 0 }, Vec{ 2, -2, 0 }, Vec{ 0, 2, 0 } };

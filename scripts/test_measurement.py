@@ -2,6 +2,8 @@
 """Exercise measurement math, rendered UI and real model-ray picks."""
 
 import argparse
+import json
+import shutil
 from pathlib import Path
 import subprocess
 
@@ -34,10 +36,12 @@ def main():
         "planes": (["measure_mode planes", "measure_units mm",
                     "measure_plane 0 0 0 0 0 1", "measure_plane 100 100 7 0 0 -1"],
                    ["距离：7.000 mm", "夹角：0.000 °"]),
+        "point-plane": (["measure_mode point_plane", "measure_units mm", "measure_point 0 0 7",
+                         "measure_plane 2 1 0 0 0 1"], ["垂直距离：7.000 mm"]),
         "gap": (["measure_mode gap", "measure_units mm", "measure_pick 380 500",
                  "measure_pick 720 500"], ["距离：7.000 mm", "结果点 A：", "Block A", "Block B"]),
         "rim": (["measure_mode rim", "measure_units mm", "measure_pick 1059 500"],
-                ["直径：10.000 mm", "圆心：22.000, 0.000, 10.000 mm"]),
+                ["直径：10.000 mm", "圆心：22.000, 0.000, 10.000 mm", "几何来源：显示网格"]),
         "vertex-snap": (["measure_mode distance", "measure_units mm",
                          "measure_pick 282 402", "measure_pick 818 598"],
                         ["距离：28.792 mm", "P1: -22.000, -5.000, 10.000 [网格顶点]",
@@ -46,13 +50,35 @@ def main():
                                     "measure_point 0 0 0", "measure_point 3 4 0", "measure"],
                                    ["距离：5.000 mm"]),
     }
+    fixture = root / "testing/measurements/fixture.gltf"
+    pair = json.loads(fixture.read_text())
+    pair["nodes"].append({"name": "Tube B", "mesh": 2, "translation": [-36, 0, 0]})
+    pair["scenes"][0]["nodes"] = [2, 3, len(pair["nodes"]) - 1]
+    pair["buffers"][0]["uri"] = "pair.bin"
+    shutil.copyfile(fixture.with_suffix(".bin"), output / "pair.bin")
+    (output / "pair.gltf").write_text(json.dumps(pair))
+    cases["hole-center"] = (["measure_mode hole_center", "measure_units mm",
+                             "measure_pick 1059 500", "measure_pick 339 500"],
+                            ["中心距：36.000 mm", "轴线夹角：0.000 °", "Tube B"])
+    cases["cad-rim"] = (["measure_mode rim", "measure_units mm", "measure_pick 300 400"],
+                        ["直径：10.247 mm", "几何来源：OCCT 解析圆边"])
+    cases["cad-pair"] = (["measure_mode hole_center", "measure_units mm",
+                          "measure_pick 300 400", "measure_pick 500 400"],
+                         ["中心距：24.000 mm", "P2: 24.000, 0.000, 4.000 [解析圆心]",
+                          "几何来源：OCCT 解析圆边"])
     for name, (commands, expected) in cases.items():
+        model = output / "pair.gltf" if name == "hole-center" else fixture
+        camera = ["--camera-index=0", "--resolution=1600,1000"]
+        if name.startswith("cad-"):
+            model = fixture.with_name("pair.step")
+            camera = ["--resolution=800,800", "--camera-position=12,0,104",
+                      "--camera-focal-point=12,0,4", "--camera-view-up=0,1,0",
+                      "--camera-view-angle=30", "--camera-orthographic=false"]
         script = output / (name + ".txt")
         script.write_text("\n".join([*commands, "measure_report"]) + "\n")
         log = output / (name + ".log")
         with log.open("w") as stream:
-            subprocess.run([args.viewer, str(root / "testing/measurements/fixture.gltf"),
-                            "--camera-index=0", "--resolution=1600,1000", "--grid=false",
+            subprocess.run([args.viewer, str(model), *camera, "--grid=false",
                             "--filename=false", "--loading-progress=false",
                             "--command-script=" + str(script),
                             "--output=" + str(output / (name + ".png"))],

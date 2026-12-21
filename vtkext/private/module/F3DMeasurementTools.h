@@ -37,6 +37,7 @@ struct Circle
   double Radius = 0;
   double Residual = 0;
   bool Valid = false;
+  bool Analytic = false;
 };
 
 struct Sample
@@ -107,6 +108,7 @@ struct Session
   void Restore(std::size_t index);
   double DisplayLength(double value) const;
   const char* LengthUnitName() const;
+  const char* GeometrySource() const;
   std::string Report() const;
 };
 

@@ -995,7 +995,7 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
   {
     int tool = static_cast<int>(state.Tool);
     if (ImGui::Combo("测量方式", &tool,
-          "两点距离\0三点夹角（P2为顶点）\0三点定圆\0圆边拟合（单击）\0平面关系\0最小表面距离\0点到面距离\0两孔中心距\0"))
+          "两点距离\0三点夹角（P2为顶点）\0三点定圆\0圆边直径（单击）\0平面关系\0最小表面距离\0点到面距离\0两孔中心距\0"))
     {
       ren->SetMeasureMode(static_cast<Mode>(tool));
     }
@@ -1040,14 +1040,21 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
       if (value.HasLength)
       {
         ImGui::TextColored(ImVec4(1, .72f, .25f, 1), "%s: %.*f %s",
-          value.Ring.Valid ? "直径" : "距离", state.Decimals, state.DisplayLength(value.Length),
+          state.Tool == Mode::HoleCenterDistance ? "中心距" : (value.Ring.Valid ? "直径" : "距离"), state.Decimals, state.DisplayLength(value.Length),
           state.LengthUnitName());
       }
       if (value.HasAngle)
       {
         ImGui::TextColored(ImVec4(1, .72f, .25f, 1), "夹角：%.*f°", state.Decimals, value.Degrees);
       }
-      if (value.Ring.Valid)
+      if (state.Tool == Mode::HoleCenterDistance && value.Ring2.Valid)
+      {
+        ImGui::Text("孔 1 直径：%.*f %s", state.Decimals, state.DisplayLength(2 * value.Ring.Radius),
+          state.LengthUnitName());
+        ImGui::Text("孔 2 直径：%.*f %s", state.Decimals, state.DisplayLength(2 * value.Ring2.Radius),
+          state.LengthUnitName());
+      }
+      else if (value.Ring.Valid)
       {
         ImGui::Text("半径：%.*f %s", state.Decimals, state.DisplayLength(value.Ring.Radius),
           state.LengthUnitName());
@@ -1055,7 +1062,7 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
           state.DisplayLength(value.Ring.Center[0]), state.Decimals,
           state.DisplayLength(value.Ring.Center[1]), state.Decimals,
           state.DisplayLength(value.Ring.Center[2]));
-        if (state.Tool == Mode::Rim)
+        if (state.Tool == Mode::Rim && !value.Ring.Analytic)
         {
           ImGui::Text(
             "拟合残差：%.6g %s", state.DisplayLength(value.Ring.Residual), state.LengthUnitName());
@@ -1093,7 +1100,7 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
     }
     else if (state.Tool == Mode::Rim)
     {
-      ImGui::TextWrapped("请在闭合圆边附近单击，直径由网格圆边拟合得出");
+      ImGui::TextWrapped("请单击闭合圆边，优先读取 CAD 圆边，其余使用网格拟合");
     }
     else if (state.Tool == Mode::Planes)
     {
@@ -1174,7 +1181,7 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
       }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("基于显示网格／世界坐标");
+    ImGui::TextDisabled("%s／世界坐标", state.GeometrySource());
     ImGui::TextDisabled("D：暂停／继续　Esc：暂停　退格：撤销");
   }
   ImGui::End();

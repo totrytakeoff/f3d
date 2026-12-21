@@ -292,3 +292,9 @@ misrepresented as being the original software.
     | |______________________________________| |
     |__________________________________________|
 ```
+
+## PKWARE DCL decoder
+
+The Python decoder in `payload/usr/share/f3d-clip/opensw_vendor/sldprt/dcl.py`
+adapts the format tables from Mark Adler's [blast 1.3](https://github.com/madler/zlib/tree/v1.3.1/contrib/blast).
+The original copyright and license notice are included in the module.

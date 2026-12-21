@@ -2,13 +2,20 @@
 
 #include <vtkCellArray.h>
 #include <vtkCellData.h>
+#include <vtkDoubleArray.h>
+#include <vtkFieldData.h>
 #include <vtkFloatArray.h>
 #include <vtkNew.h>
 #include <vtkPointData.h>
 #include <vtkPoints.h>
 #include <vtkUnsignedCharArray.h>
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <gp_Circ.hxx>
+#include <cmath>
 #include <BRep_Tool.hxx>
 #include <Poly.hxx>
 #include <Poly_Polygon3D.hxx>
@@ -258,6 +265,44 @@ vtkSmartPointer<vtkPolyData> ToPolyData(
   if (hasColors)
   {
     polydata->GetCellData()->SetScalars(cellColors);
+  }
+  // Preserve full circular edges independently of the display tessellation.
+  // Store the centre and two perpendicular rim points, all in shape coordinates.
+  vtkNew<vtkDoubleArray> circles;
+  circles->SetName("F3DOCCTCircles");
+  circles->SetNumberOfComponents(9);
+  TopTools_IndexedMapOfShape edges;
+  TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+  for (int i = 1; i <= edges.Extent(); ++i)
+  {
+    const auto& edge = TopoDS::Edge(edges(i));
+    if (BRep_Tool::Degenerated(edge) || !BRep_Tool::IsClosed(edge))
+    {
+      continue;
+    }
+    try
+    {
+      BRepAdaptor_Curve curve(edge);
+      if (curve.GetType() != GeomAbs_Circle ||
+        std::abs(curve.LastParameter() - curve.FirstParameter() - 2 * std::acos(-1.0)) > 1e-9)
+      {
+        continue;
+      }
+      const gp_Circ circle = curve.Circle();
+      const gp_Pnt& c = circle.Location();
+      const gp_Pnt u = c.Translated(gp_Vec(circle.XAxis().Direction()) * circle.Radius());
+      const gp_Pnt v = c.Translated(gp_Vec(circle.YAxis().Direction()) * circle.Radius());
+      const double tuple[] = { c.X(), c.Y(), c.Z(), u.X(), u.Y(), u.Z(), v.X(), v.Y(), v.Z() };
+      circles->InsertNextTypedTuple(tuple);
+    }
+    catch (const Standard_Failure&)
+    {
+      // Some imported edges have only a p-curve. Keep the mesh fallback.
+    }
+  }
+  if (circles->GetNumberOfTuples())
+  {
+    polydata->GetFieldData()->AddArray(circles);
   }
   polydata->Squeeze();
   return polydata;

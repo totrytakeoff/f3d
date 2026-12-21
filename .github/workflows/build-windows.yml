@@ -149,6 +149,10 @@ jobs:
           cmake --build build --config Release --parallel 4
           cmake --install build --config Release
 
+      - name: Generate and check synthetic SW display mesh
+        shell: pwsh
+        run: python source/scripts/test_sw_conversion.py --fixture fixture.SLDPRT
+
       - name: Assemble portable package
         shell: pwsh
         run: |
@@ -188,16 +192,23 @@ jobs:
             if (Test-Path $sourceDll) { Copy-Item $sourceDll $bin -Force }
           }
 
+          # Exercise the shipped interpreter and DLL search paths before archiving.
+          & "$bin\f3d-step-tess.exe" "source\packaging\ubuntu\fixture.stp" "test.bin"
+          if ($LASTEXITCODE -ne 0 -or (Get-Item test.bin).Length -le 4) { throw "STEP tessellation failed" }
+          & "$root\python\python.exe" -X utf8 -B -c "from pathlib import Path; import f3d_clip_win as app; p = app.convert_sw(Path('fixture.SLDPRT').resolve(), 'auto', '1'); assert p.with_suffix('.bin').stat().st_size > 0"
+          if ($LASTEXITCODE -ne 0) { throw "SW conversion failed" }
+
           $zip = Join-Path $env:GITHUB_WORKSPACE "dist\f3d-clip-$env:PKG_VERSION-windows-x86_64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Push-Location (Join-Path $env:GITHUB_WORKSPACE "pkg")
           7z a -tzip -mx=5 $zip "f3d-clip-$env:PKG_VERSION-windows-x86_64" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z failed" }
           Pop-Location
           Get-Item $zip | Format-List Name, Length
 
       - name: Upload package
         uses: actions/upload-artifact@v4
         with:
-          name: f3d-clip-${{ inputs.version }}-windows-x86_64
+          name: f3d-clip-${{ env.PKG_VERSION }}-windows-x86_64
           path: dist/*.zip
           if-no-files-found: error

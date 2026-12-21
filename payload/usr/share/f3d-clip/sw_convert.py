@@ -8,6 +8,7 @@ Supports three modes:
 """
 
 import argparse
+from array import array
 from collections import defaultdict
 from dataclasses import dataclass
 import json
@@ -286,8 +287,8 @@ def tables_to_indexed_mesh(data, tables):
         for table in tables:
             offset, count = table.descriptors[1]
             base = len(verts) // 3
-            raw_verts = list(struct.iter_unpack("<3f", view[offset:offset + 12 * count]))
-            if not raw_verts:
+            raw_verts = struct.iter_unpack("<3f", view[offset:offset + 12 * count])
+            if not count:
                 continue
             # Convert SW meters Z-up -> glTF mm Y-up: (x, y, z) -> (1000*x, 1000*z, -1000*y)
             for x, y, z in raw_verts:
@@ -296,7 +297,7 @@ def tables_to_indexed_mesh(data, tables):
                 verts.extend((1000.0 * x, 1000.0 * z, -1000.0 * y))
             cursor = 0
             for length in table.lengths:
-                if length < 3 or cursor + length > len(raw_verts):
+                if length < 3 or cursor + length > count:
                     cursor += max(0, length)
                     continue
                 for k in range(length - 2):
@@ -310,7 +311,8 @@ def tables_to_indexed_mesh(data, tables):
                 cursor += length
     if not indices:
         return None
-    return verts, indices
+    # Retain double precision for accessor bounds without keeping millions of Python objects.
+    return array("d", verts), array("I", indices)
 
 
 def read_chunk(source, name):
@@ -582,7 +584,7 @@ def resolve_global_poses(source, occurrences, recovered):
 # Mode A (Display Mesh) & Mode B (OpenSW -> STEP -> OCCT f3d-step-tess)
 # ---------------------------------------------------------------------------
 
-def extract_container_meshes(container_source, wanted_paths):
+def extract_container_meshes(container_source, wanted_paths, progress=None):
     """Extract display meshes from a single SLDASM container's FaceTessellations or DisplayLists.
 
     Returns (path_to_mesh_id, unique_meshes) where unique_meshes[id] = (verts_flat, indices).
@@ -590,6 +592,8 @@ def extract_container_meshes(container_source, wanted_paths):
     path_to_mid = {}
     unique_meshes = []
 
+    if not wanted_paths:
+        return path_to_mid, unique_meshes
     directory = read_chunk(container_source, DIRECTORY)
     if directory is not None:
         entries = directory_entries(directory.data)
@@ -615,11 +619,19 @@ def extract_container_meshes(container_source, wanted_paths):
             if stored.chunk:
                 chunks[stored.chunk].append(stored)
 
-        for chunk_name, chunk_entries in chunks.items():
-            blob = read_chunk(container_source, PREFIX + chunk_name)
+        # Decode bounded batches so large containers need fewer full-file scans.
+        names = list(chunks)
+        batch = None
+        for index, chunk_name in enumerate(names):
+            if index % 8 == 0:
+                wanted = {PREFIX + name for name in names[index:index + 8]}
+                batch = open_container(container_source, wanted.__contains__)
+            if progress:
+                progress("解码显示网格", index, len(names))
+            blob = batch.get(PREFIX + chunk_name)
             if blob is None:
                 continue
-            for entry, tables in chunk_tables(blob.data, chunk_entries):
+            for entry, tables in chunk_tables(blob.data, chunks[chunk_name]):
                 mesh = tables_to_indexed_mesh(blob.data, tables)
                 if mesh is None:
                     continue
@@ -627,6 +639,8 @@ def extract_container_meshes(container_source, wanted_paths):
                 unique_meshes.append(mesh)
                 for path in entry_to_paths[entry]:
                     path_to_mid[path] = mid
+        if progress and names:
+            progress("解码显示网格", len(names), len(names))
         return path_to_mid, unique_meshes
 
     # Legacy pre-chunked DisplayLists fallback
@@ -677,7 +691,7 @@ def read_tess_bin(bin_path):
     return bodies
 
 
-def tessellate_parts_brep(part_requests, tess_bin, lin_defl=0.1, ang_defl=0.5):
+def tessellate_parts_brep(part_requests, tess_bin, lin_defl=0.1, ang_defl=0.5, progress=None):
     """Convert SolidWorks parts via pure-Python OpenSW->STEP + OCCT f3d-step-tess.
 
     part_requests: list of (key, Path, configuration)
@@ -694,11 +708,19 @@ def tessellate_parts_brep(part_requests, tess_bin, lin_defl=0.1, ang_defl=0.5):
         manifest_lines = []
         jobs = []
         for idx, (key, part_path, config) in enumerate(part_requests):
+            if progress:
+                progress("转换零件实体", idx, len(part_requests))
             step_path = tmp / f"p{idx}.step"
             out_bin = tmp / f"p{idx}.bin"
             try:
                 model = load_model(part_path, configuration=config or None)
-                write_step(model, step_path)
+                if getattr(model, "from_local_body", False):
+                    sys.stderr.write(
+                        f"sw_convert：{part_path.name} 使用 LocalBodies 特征快照，"
+                        "请对照原始 CAD 确认最终几何。\n")
+                report = write_step(model, step_path)
+                if report.skipped_bodies or report.refusals():
+                    sys.stderr.write(f"sw_convert：{part_path.name} STEP 导出警告：{report}\n")
             except Exception as err:
                 sys.stderr.write(f"sw_convert：B-Rep 解析跳过 {part_path.name}：{err}\n")
                 continue
@@ -708,6 +730,9 @@ def tessellate_parts_brep(part_requests, tess_bin, lin_defl=0.1, ang_defl=0.5):
         if not jobs:
             return results
 
+        if progress:
+            progress("转换零件实体", len(part_requests), len(part_requests))
+            progress(f"OCCT 三角化（{len(jobs)} 个零件）")
         manifest = tmp / "manifest.tsv"
         manifest.write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
         proc = subprocess.run(
@@ -745,6 +770,13 @@ class GltfBuilder:
         if rem:
             self.blob.extend(b"\0" * (4 - rem))
 
+    def _append_array(self, kind, values):
+        packed = values if isinstance(values, array) and values.typecode == kind else array(kind, values)
+        if sys.byteorder == "little" and packed.itemsize == 4:
+            self.blob.extend(memoryview(packed).cast("B"))
+        else:
+            self.blob.extend(struct.pack(f"<{len(values)}{kind}", *values))
+
     def _material_id(self, material):
         if material is None:
             return None
@@ -769,7 +801,7 @@ class GltfBuilder:
 
             self._pad4()
             v_off = len(self.blob)
-            self.blob.extend(struct.pack(f"<{len(verts)}f", *verts))
+            self._append_array("f", verts)
             v_len = len(self.blob) - v_off
             v_view = len(self.views)
             self.views.append({"buffer": 0, "byteOffset": v_off, "byteLength": v_len, "target": 34962})
@@ -781,7 +813,7 @@ class GltfBuilder:
 
             self._pad4()
             i_off = len(self.blob)
-            self.blob.extend(struct.pack(f"<{len(indices)}I", *indices))
+            self._append_array("I", indices)
             i_len = len(self.blob) - i_off
             i_view = len(self.views)
             self.views.append({"buffer": 0, "byteOffset": i_off, "byteLength": i_len, "target": 34963})
@@ -894,6 +926,16 @@ def convert_part(source, target, *, mode, use_appearance, tess_bin):
 
 
 def convert_assembly(source, target, *, mode, use_appearance, tess_bin):
+    from sw_progress import AssemblyProgress
+    progress = AssemblyProgress()
+    try:
+        _convert_assembly(source, target, mode, use_appearance, tess_bin, progress)
+    finally:
+        progress.close()
+
+
+def _convert_assembly(source, target, mode, use_appearance, tess_bin, progress):
+    progress("读取装配层级与位姿")
     source = Path(source).resolve()
     recovered = {}
     occurrences = read_occurrences(source, recovered=recovered)
@@ -902,13 +944,14 @@ def convert_assembly(source, target, *, mode, use_appearance, tess_bin):
 
     global_poses = resolve_global_poses(source, occurrences, recovered)
     leaf_list = list(named_leaves(occurrences))
-    part_files = index_part_files(source.parent)
 
     catalog = None
     if use_appearance:
         import sw_appearance
+        progress("索引引用文件与材料")
         catalog = sw_appearance.AppearanceCatalog(source, occurrences=occurrences)
-        catalog.prefetch_all()
+        catalog.prefetch_all(progress)
+    part_files = catalog.files if catalog is not None else index_part_files(source.parent)
 
     # Map each leaf path -> list of (verts, indices) bodies and whether body order is B-Rep exact
     leaf_mesh_key = {}       # leaf_path -> shared_key
@@ -918,7 +961,7 @@ def convert_assembly(source, target, *, mode, use_appearance, tess_bin):
     if mode in ("auto", "mesh"):
         # 1) Root container FaceTessellations / DisplayLists
         root_wanted = [path for path, (node, _) in leaf_list if node.cache_source is None]
-        root_map, root_meshes = extract_container_meshes(source, root_wanted)
+        root_map, root_meshes = extract_container_meshes(source, root_wanted, progress)
         for path, mid in root_map.items():
             key = ("root_mesh", mid)
             shared_geometries[key] = ([root_meshes[mid]], False)
@@ -929,7 +972,8 @@ def convert_assembly(source, target, *, mode, use_appearance, tess_bin):
         for path, (node, _) in leaf_list:
             if node.cache_source is not None and path not in leaf_mesh_key:
                 by_cache_src[node.cache_source].append((path, node.cache_occurrence))
-        for cache_src, items in by_cache_src.items():
+        for index, (cache_src, items) in enumerate(by_cache_src.items()):
+            progress("读取子装配网格", index, len(by_cache_src))
             c_map, c_meshes = extract_container_meshes(cache_src, [occ for _, occ in items])
             for path, occ in items:
                 if occ in c_map:
@@ -938,10 +982,14 @@ def convert_assembly(source, target, *, mode, use_appearance, tess_bin):
                     shared_geometries[key] = ([c_meshes[mid]], False)
                     leaf_mesh_key[path] = key
 
+        if by_cache_src:
+            progress("读取子装配网格", len(by_cache_src), len(by_cache_src))
+
         # 3) Referenced .SLDPRT DisplayLists for remaining leaves
         unresolved = [(path, node) for path, (node, _) in leaf_list if path not in leaf_mesh_key]
         part_mesh_cache = {}
-        for path, node in unresolved:
+        for index, (path, node) in enumerate(unresolved):
+            progress("读取引用零件", index, len(unresolved))
             pkey = node.part_key
             if pkey not in part_mesh_cache:
                 cands = part_files.get(pkey[0], [])
@@ -959,6 +1007,8 @@ def convert_assembly(source, target, *, mode, use_appearance, tess_bin):
                 leaf_mesh_key[path] = key
             else:
                 missing_leaves.append((path, node))
+        if unresolved:
+            progress("读取引用零件", len(unresolved), len(unresolved))
     else:
         missing_leaves = [(path, node) for path, (node, _) in leaf_list]
 
@@ -976,7 +1026,7 @@ def convert_assembly(source, target, *, mode, use_appearance, tess_bin):
             sys.stderr.write(
                 f"sw_convert：正在用 OCCT 对 {len(unique_brep)} 个零件执行 B-Rep 三角化…\n"
             )
-            brep_results = tessellate_parts_brep(list(unique_brep.values()), tess_bin)
+            brep_results = tessellate_parts_brep(list(unique_brep.values()), tess_bin, progress=progress)
             for path, node in missing_leaves:
                 bodies = brep_results.get(node.part_key)
                 if bodies:
@@ -1034,10 +1084,12 @@ def convert_assembly(source, target, *, mode, use_appearance, tess_bin):
                     instance_count += 1
         return ids
 
+    progress(f"生成场景（{len(leaf_mesh_key)} 个实例）")
     root_children = build_nodes(occurrences, MAT_IDENTITY)
     if not root_children:
         raise RuntimeError(f"装配体节点为空：{source.name}")
     root_id = builder.add_node(source.stem, children=root_children)
+    progress("写入几何与材料")
     builder.write(target, [root_id])
 
     if catalog is not None:

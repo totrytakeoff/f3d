@@ -53,6 +53,8 @@
 #include <vtkMatrix4x4.h>
 #include <vtkMultiBlockDataSet.h>
 #include <vtkNew.h>
+#include <vtkDoubleArray.h>
+#include <vtkFieldData.h>
 #include <vtkPolyData.h>
 #include <vtkResourceParser.h>
 #include <vtkResourceStream.h>
@@ -254,6 +256,25 @@ public:
         transfoFilter->SetTransform(transfo);
         transfoFilter->SetInputData(polydata);
         transfoFilter->Update();
+
+        // Field data is shared by vtkTransformFilter. Give each instance its own placed circles.
+        if (auto* source = vtkDoubleArray::SafeDownCast(
+              polydata->GetFieldData()->GetArray("F3DOCCTCircles")))
+        {
+          vtkNew<vtkDoubleArray> placed;
+          placed->DeepCopy(source);
+          for (vtkIdType i = 0; i < source->GetNumberOfTuples(); ++i)
+          {
+            double points[9], transformed[9];
+            source->GetTypedTuple(i, points);
+            for (int j = 0; j < 9; j += 3)
+            {
+              transfo->TransformPoint(points + j, transformed + j);
+            }
+            placed->SetTypedTuple(i, transformed);
+          }
+          transfoFilter->GetOutput()->GetFieldData()->AddArray(placed);
+        }
 
         const vtkIdType blockId = mb->GetNumberOfBlocks();
         mb->SetBlock(blockId, transfoFilter->GetOutput());

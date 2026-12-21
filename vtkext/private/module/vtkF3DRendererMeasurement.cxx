@@ -8,7 +8,9 @@
 #include <vtkCellPicker.h>
 #include <vtkCleanPolyData.h>
 #include <vtkDataAssembly.h>
+#include <vtkDoubleArray.h>
 #include <vtkFeatureEdges.h>
+#include <vtkFieldData.h>
 #include <vtkGLTFImporter.h>
 #include <vtkIdList.h>
 #include <vtkMatrix4x4.h>
@@ -173,6 +175,27 @@ struct vtkF3DRenderer::MeasurementInternals
       return;
     }
     geometry.RingsBuilt = true;
+    if (auto* cad = vtkDoubleArray::SafeDownCast(
+          geometry.Data->GetFieldData()->GetArray("F3DOCCTCircles"));
+        cad && cad->GetNumberOfComponents() == 9)
+    {
+      for (vtkIdType i = 0; i < cad->GetNumberOfTuples(); ++i)
+      {
+        double points[9];
+        cad->GetTypedTuple(i, points);
+        const Vec center = TransformMeasurementPoint(actor, points);
+        const Vec u = Sub(TransformMeasurementPoint(actor, points + 3), center);
+        const Vec v = Sub(TransformMeasurementPoint(actor, points + 6), center);
+        const double radius = Norm(u);
+        const Vec normal = Cross(u, v);
+        // A non-uniform transform can turn a circle into an ellipse.
+        if (radius > 0 && std::abs(Norm(v) - radius) <= 1e-9 * radius &&
+          std::abs(Dot(u, v)) <= 1e-9 * radius * radius && Norm(normal) > 0)
+        {
+          geometry.Rings.push_back({ center, Mul(normal, 1 / Norm(normal)), radius, 0, true, true });
+        }
+      }
+    }
     vtkNew<vtkCleanPolyData> clean;
     clean->SetInputData(geometry.Data);
     clean->ToleranceIsAbsoluteOn();
@@ -411,6 +434,14 @@ bool vtkF3DRenderer::PickMeasurement(int x, int y)
       const double distance =
         (display[0] - x) * (display[0] - x) + (display[1] - y) * (display[1] - y);
       const double worldDistance = Norm(Sub(sample.Position, rim));
+      // Avoid replacing a CAD edge with the slightly closer fit of that same edge.
+      if (selected.Analytic && !circle.Analytic &&
+        Norm(Sub(selected.Center, circle.Center)) <= selected.Radius * 1e-5 &&
+        std::abs(selected.Radius - circle.Radius) <= selected.Radius * 1e-5 &&
+        std::abs(Dot(selected.Normal, circle.Normal)) > 0.999999)
+      {
+        continue;
+      }
       if (display[2] >= 0 && display[2] <= 1 && distance <= 14 * 14 && worldDistance < best)
       {
         best = worldDistance;
@@ -426,7 +457,7 @@ bool vtkF3DRenderer::PickMeasurement(int x, int y)
     {
       sample.Position = selected.Center;
       sample.Normal = selected.Normal;
-      sample.Kind = "圆孔圆心";
+      sample.Kind = selected.Analytic ? "解析圆心" : "圆孔圆心";
       sample.FittedRing = selected;
       state.AddPoint(sample);
       return true;

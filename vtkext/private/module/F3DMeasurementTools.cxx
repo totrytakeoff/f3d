@@ -159,7 +159,7 @@ const char* ModeName(Mode mode)
     case Mode::Circle:
       return "三点定圆";
     case Mode::Rim:
-      return "圆边拟合";
+      return "圆边直径";
     case Mode::Planes:
       return "平面关系";
     case Mode::Gap:
@@ -407,6 +407,15 @@ const char* Session::LengthUnitName() const
       : OutputUnit == Unit::Unknown          ? InputUnit
                                              : OutputUnit);
 }
+const char* Session::GeometrySource() const
+{
+  if (Value.Valid && Tool == Mode::HoleCenterDistance && Value.Ring.Analytic != Value.Ring2.Analytic)
+  {
+    return "OCCT 解析圆边与网格拟合";
+  }
+  return Value.Valid && Value.Ring.Analytic ? "OCCT 解析圆边" : "显示网格";
+}
+
 std::string Session::Report() const
 {
   std::ostringstream out;
@@ -467,7 +476,7 @@ std::string Session::Report() const
   {
     out << Value.Message << '\n';
   }
-  out << "几何来源：显示网格；世界坐标；输入单位：" << UnitName(InputUnit) << '\n';
+  out << "几何来源：" << GeometrySource() << "；世界坐标；输入单位：" << UnitName(InputUnit) << '\n';
   return out.str();
 }
 

@@ -173,9 +173,13 @@ class AppearanceCatalog:
         self.main = None
         self.assets = defaultdict(list)
         self.root_visual_state = None
+        assembly = self.source.suffix.casefold() == ".sldasm"
         for path in self.source.parent.rglob("*"):
-            if path.is_file() and path.suffix.casefold() in (
-                ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".dds", ".hdr", ".exr", ".p2m"):
+            suffix = path.suffix.casefold()
+            if assembly and suffix == ".sldprt" and path.is_file():
+                self.files[path.name.casefold()].append(path)
+            elif suffix in (
+                ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".dds", ".hdr", ".exr", ".p2m") and path.is_file():
                 self.assets[path.name.casefold()].append(str(path))
         if self.source.suffix.casefold() == ".sldprt":
             self.main = self.record(self.source, "")
@@ -186,9 +190,6 @@ class AppearanceCatalog:
             blob = open_container(self.source, lambda n: n == "ThirdPtyStore/VisualStates").get("ThirdPtyStore/VisualStates")
             if blob is not None:
                 self.root_visual_state = visual_state_references(bytes(blob.data))
-            for path in self.source.parent.rglob("*"):
-                if path.is_file() and path.suffix.casefold() == ".sldprt":
-                    self.files[path.name.casefold()].append(path)
             occ = occurrences if occurrences is not None else read_occurrences(self.source)
             for name, (node, _) in named_leaves(occ):
                 self.by_occurrence[name] = node
@@ -213,7 +214,7 @@ class AppearanceCatalog:
             self.records[key] = extract_part(path, configuration)
         return self.records[key]
 
-    def prefetch_all(self):
+    def prefetch_all(self, progress=None):
         """Extract all unique referenced part appearances in parallel across CPU cores."""
         tasks = {}
         for node in self.by_occurrence.values():
@@ -227,19 +228,28 @@ class AppearanceCatalog:
                 tasks[key] = (str(candidates[0]), node.configuration)
         if not tasks:
             return
+        def notify():
+            if progress:
+                progress("读取零件外观", len(self.records) - start_count, len(tasks))
+
+        start_count = len(self.records)
+        notify()
         workers = max(1, min(8, os.cpu_count() or 4, len(tasks)))
         if workers <= 1 or len(tasks) < 8:
             for path_str, cfg in tasks.values():
                 self.record(path_str, cfg)
+                notify()
             return
         print(f"sw_appearance：正在并行读取 {len(tasks)} 个零件的原始外观（{workers} 进程）…", flush=True)
         try:
             with ProcessPoolExecutor(max_workers=workers) as pool:
                 for key, rec in pool.map(_extract_part_worker, tasks.values(), chunksize=4):
                     self.records[key] = rec
+                    notify()
         except Exception:
             for path_str, cfg in tasks.values():
                 self.record(path_str, cfg)
+                notify()
 
     def for_object(self, obj, inherited):
         name = getattr(obj, "SolidWorksOccurrence", "")

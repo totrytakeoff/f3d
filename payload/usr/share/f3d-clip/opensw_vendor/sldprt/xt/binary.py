@@ -173,9 +173,10 @@ def parse_nodes(
     *,
     current: Schema | None = None,
     header: dict | None = None,
+    fixed_layout: bool = False,
 ) -> tuple[list[Node], dict[int, list[FieldSpec]]]:
     reader = Reader(data, body_offset)
-    max_node_types = reader.short()
+    max_node_types = max(base.nodes) if fixed_layout else reader.short()
     user_field_size = reader.int32()
     if header is not None:
         header["max_node_types"] = max_node_types
@@ -189,7 +190,9 @@ def parse_nodes(
         start = reader.pos
         node_type = reader.short()
         if node_type == TERMINATOR:
-            reader.index()
+            end_index = reader.index()
+            if fixed_layout and end_index != 0:
+                raise BinaryError("invalid local body terminator")
             terminated = True
             break
         if node_type > max_node_types:
@@ -199,7 +202,11 @@ def parse_nodes(
             )
 
         if node_type not in layouts:
-            fields, name, _ = read_node_layout(reader, node_type, base)
+            if fixed_layout:
+                spec = base[node_type]
+                fields, name = list(spec.effective_fields), spec.name
+            else:
+                fields, name, _ = read_node_layout(reader, node_type, base)
             layouts[node_type] = fields
             names[node_type] = name
             if current is not None and node_type in current:
@@ -213,6 +220,8 @@ def parse_nodes(
         fields = layouts[node_type]
 
         variable_count = reader.int32() if fields and fields[-1].is_variable else None
+        if variable_count is not None and not 0 <= variable_count <= reader.remaining:
+            raise BinaryError("invalid variable field size")
         index = reader.index()
 
         values: dict[str, object] = {}

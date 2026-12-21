@@ -64,6 +64,11 @@ def load_model(path: str | Path, *, schema_root: Path | None = None,
     else:
         container = open_container(path, is_partition_stream)
     transmit = main_partition(container)
+    if transmit is None and not configuration and container.kind == "cfb":
+        from .local_body import load_local_body
+        local = open_container(path, lambda name: name.endswith("-FeatureBodies/LocalBodies"))
+        if len(local.blobs) == 1:
+            return load_local_body(local.blobs[0].data)
     if transmit is None:
         raise LoadError(f"{path}: no Parasolid partition found")
     base, current = _schemas(transmit, root)

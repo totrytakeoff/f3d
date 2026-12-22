@@ -1467,6 +1467,7 @@ interactor& interactor_impl::initCommands()
           "mass_properties: " + (error.empty() ? std::string("估算失败") : error));
       }
       nlohmann::json json;
+      json["geometry_source"] = result.FromOCCT ? "occt_solid" : "display_mesh";
       json["volume_mm3"] = result.VolumeMm3;
       json["surface_area_mm2"] = result.SurfaceAreaMm2;
       json["centroid_mm"] =

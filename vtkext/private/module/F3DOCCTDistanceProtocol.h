@@ -17,6 +17,7 @@ inline constexpr const char* MarkerArrayName = "F3DOCCTShapeRef";
 inline constexpr const char* CommandClassName = "vtkF3DOCCTShapeDistanceCommand";
 inline constexpr unsigned long CommandEventId = 0x3f3d1901UL;
 inline constexpr unsigned long InterferenceCommandEventId = 0x3f3d1902UL;
+inline constexpr unsigned long MassCommandEventId = 0x3f3d1903UL;
 inline constexpr double Tolerance = 1e-7;
 inline constexpr std::size_t MaxInterferenceFaces = 50000;
 inline constexpr std::size_t MaxInterferenceEdges = 200000;
@@ -49,6 +50,9 @@ struct Request
   double VolumeA = 0.0;
   double VolumeB = 0.0;
   double VolumeTolerance = 0.0;
+  double AreaA = 0;
+  std::array<double, 3> CentroidA{};
+  std::array<double, 6> InertiaA{}; // Ixx Iyy Izz Ixy Ixz Iyz
 };
 }
 #endif

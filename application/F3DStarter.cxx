@@ -1455,6 +1455,7 @@ public:
     size_t CurrentOrdinal = 0;
     fs::path CurrentSource;
     std::shared_ptr<F3DSw::ConversionTask> Task;
+    std::map<fs::path, std::string> Modes;
     std::map<fs::path, fs::path> Display;
     std::set<fs::path> Failed;
     std::string LastStage;
@@ -1575,7 +1576,12 @@ public:
       request.CurrentSource = source;
       request.CurrentOrdinal = request.NextSource + 1;
       ++request.NextSource;
-      auto task = std::make_shared<F3DSw::ConversionTask>(F3DSw::BuildConvertCommand(source));
+      std::string mode;
+      if (const auto modeIt = request.Modes.find(source); modeIt != request.Modes.end())
+      {
+        mode = modeIt->second;
+      }
+      auto task = std::make_shared<F3DSw::ConversionTask>(F3DSw::BuildConvertCommand(source, mode));
       if (!task->Start())
       {
         task->Shutdown();
@@ -1634,6 +1640,10 @@ public:
       return false;
     }
     request->TotalSources = request->Sources.size();
+    for (const fs::path& source : request->Sources)
+    {
+      request->Modes[source] = this->ResolveSwMode(source);
+    }
     this->PendingSw = std::move(request);
     if (!this->StartNextSwSource(*this->PendingSw))
     {
@@ -1649,6 +1659,10 @@ public:
       return false;
     }
     auto request = std::move(this->PendingSw);
+    for (const fs::path& path : request->Paths)
+    {
+      this->PendingSwModes.erase(path);
+    }
     if (request->Task)
     {
       request->Task->Cancel();
@@ -1709,6 +1723,55 @@ public:
   std::optional<f3d::camera_state_t> PendingCameraRestore;
   std::unique_ptr<PendingSwRequest> PendingSw;
   std::vector<std::shared_ptr<F3DSw::ConversionTask>> SwTasks;
+  std::map<fs::path, std::string> SwModes;
+  std::map<fs::path, std::string> PendingSwModes;
+
+  static std::string DefaultSwMode()
+  {
+    const auto value = f3d::utils::getEnv("SWVIEW_MODE");
+    if (!value.has_value())
+    {
+      return {};
+    }
+    std::string mode = *value;
+    std::transform(mode.begin(), mode.end(), mode.begin(),
+      [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (mode == "auto" || mode == "brep" || mode == "mesh")
+    {
+      return mode;
+    }
+    return {};
+  }
+
+  std::string ResolveSwMode(const fs::path& path)
+  {
+    if (const auto pendingIt = this->PendingSwModes.find(path);
+      pendingIt != this->PendingSwModes.end())
+    {
+      const std::string mode = pendingIt->second;
+      this->PendingSwModes.erase(pendingIt);
+      return mode;
+    }
+    if (const auto recordedIt = this->SwModes.find(path); recordedIt != this->SwModes.end())
+    {
+      return recordedIt->second;
+    }
+    return {};
+  }
+
+  static std::string SwModeSuffix(const std::string& mode)
+  {
+    const std::string resolved = mode.empty() ? DefaultSwMode() : mode;
+    if (resolved == "brep")
+    {
+      return " [SW:brep]";
+    }
+    if (resolved == "mesh")
+    {
+      return " [SW:mesh]";
+    }
+    return " [SW:auto]";
+  }
 
   F3DOptionsTools::OptionsEntries CachedOptionsEntries;
   F3DOptionsTools::OptionsEntries StatefileOptionsEntries;
@@ -2660,6 +2723,7 @@ bool F3DStarter::LoadFileGroupInternal(const std::vector<fs::path>& paths, bool 
 
   std::vector<fs::path> localPaths;
   std::vector<fs::path> sourcePaths;
+  std::vector<std::pair<fs::path, std::string>> loadedSwModes;
   std::set<fs::path> watchPaths;
   bool conversionFailed = false;
 
@@ -2734,6 +2798,22 @@ bool F3DStarter::LoadFileGroupInternal(const std::vector<fs::path>& paths, bool 
         try
         {
           const bool sw = F3DSw::IsSolidWorks(tmpPath);
+          std::string swMode;
+          if (sw)
+          {
+            if (prepared)
+            {
+              if (const auto modeIt = prepared->Modes.find(tmpPath);
+                modeIt != prepared->Modes.end())
+              {
+                swMode = modeIt->second;
+              }
+            }
+            else
+            {
+              swMode = this->Internals->ResolveSwMode(tmpPath);
+            }
+          }
           const auto availability = sw ? f3d::file_availability::SUPPORTED : scene.supports(tmpPath);
           if (!fs::exists(tmpPath))
           {
@@ -2783,7 +2863,7 @@ bool F3DStarter::LoadFileGroupInternal(const std::vector<fs::path>& paths, bool 
               }
               else
               {
-                display = sw ? F3DSw::RunConversionSync(tmpPath) : tmpPath;
+                display = sw ? F3DSw::RunConversionSync(tmpPath, swMode) : tmpPath;
               }
               if (display.empty())
               {
@@ -2793,6 +2873,10 @@ bool F3DStarter::LoadFileGroupInternal(const std::vector<fs::path>& paths, bool 
               }
               localPaths.emplace_back(display);
               sourcePaths.emplace_back(tmpPath);
+              if (sw)
+              {
+                loadedSwModes.emplace_back(tmpPath, swMode);
+              }
             }
           }
           else if (availability == f3d::file_availability::UNSUPPORTED_EXTENSION)
@@ -2924,6 +3008,10 @@ bool F3DStarter::LoadFileGroupInternal(const std::vector<fs::path>& paths, bool 
         {
           // Add files to the scene
           scene.add(localPaths);
+          for (const auto& [swPath, swMode] : loadedSwModes)
+          {
+            this->Internals->SwModes[swPath] = swMode;
+          }
 
           if (this->Internals->AppOptions.AnimationTime.has_value())
           {
@@ -2968,6 +3056,22 @@ bool F3DStarter::LoadFileGroupInternal(const std::vector<fs::path>& paths, bool 
     // "(1/5) [EMPTY]"
     filenameInfo = groupIdx + " [EMPTY]";
   }
+
+#if defined(__linux__)
+  if (!filenameInfo.empty() && this->Internals->LoadedFiles.size() == 1 &&
+    this->Internals->LoadedFiles[0] != F3D_PIPED &&
+    F3DSw::IsSolidWorks(this->Internals->LoadedFiles[0]))
+  {
+    const fs::path& swPath = this->Internals->LoadedFiles[0];
+    std::string mode;
+    if (const auto recordedIt = this->Internals->SwModes.find(swPath);
+      recordedIt != this->Internals->SwModes.end())
+    {
+      mode = recordedIt->second;
+    }
+    filenameInfo += F3DInternals::SwModeSuffix(mode);
+  }
+#endif
 
 #if F3D_MODULE_DMON
   // Update dmon watch logic
@@ -3640,6 +3744,7 @@ void F3DStarter::FinishAsyncSwConversion()
   PreparedSwFiles prepared;
   prepared.Display = std::move(pending->Display);
   prepared.Failed = std::move(pending->Failed);
+  prepared.Modes = std::move(pending->Modes);
   const bool ok =
     this->LoadFileGroupInternal(pending->Paths, pending->Clear, pending->GroupIdx, &prepared);
   if (ok)
@@ -3974,6 +4079,60 @@ void F3DStarter::AddCommands()
     [this](const std::vector<std::string>&) { this->LoadRelativeFileGroup(0, true, true); },
     f3d::interactor::command_documentation_t{
       "reload_current_file_group", "reload the current file or file group" });
+
+#if defined(__linux__)
+  interactor.addCommand(
+    "sw_mode",
+    [this](const std::vector<std::string>& args)
+    {
+      if (args.size() != 1)
+      {
+        throw f3d::interactor::invalid_args_exception(
+          "Command: sw_mode takes exactly 1 argument, got " + std::to_string(args.size()) +
+          " arguments instead.");
+      }
+      const std::string& mode = args[0];
+      if (mode != "auto" && mode != "brep")
+      {
+        throw f3d::interactor::invalid_args_exception(
+          "Command: sw_mode expects 'auto' or 'brep', got '" + mode + "'.");
+      }
+      if (this->Internals->PendingSw)
+      {
+        throw f3d::interactor::invalid_args_exception(
+          "Command: sw_mode is not available during SolidWorks conversion.");
+      }
+      const int index = this->Internals->CurrentFilesGroupIndex;
+      if (index < 0 || index >= static_cast<int>(this->Internals->FilesGroups.size()))
+      {
+        throw f3d::interactor::invalid_args_exception(
+          "Command: sw_mode requires a loaded SolidWorks original file.");
+      }
+      const std::vector<fs::path>& paths = this->Internals->FilesGroups[index].second;
+      if (paths.size() != 1 || this->Internals->LoadedFiles.size() != 1 ||
+        paths[0] != this->Internals->LoadedFiles[0] || paths[0] == F3D_PIPED ||
+        !F3DSw::IsSolidWorks(paths[0]))
+      {
+        throw f3d::interactor::invalid_args_exception(
+          "Command: sw_mode requires a single loaded SolidWorks original file matching the current "
+          "file group.");
+      }
+      const fs::path path = paths[0];
+      this->Internals->PendingSwModes[path] = mode;
+      try
+      {
+        this->LoadRelativeFileGroup(0, true, true);
+      }
+      catch (...)
+      {
+        this->Internals->PendingSwModes.erase(path);
+        throw;
+      }
+      this->Internals->PendingSwModes.erase(path);
+    },
+    f3d::interactor::command_documentation_t{
+      "sw_mode auto|brep", "switch the current SolidWorks file conversion mode" });
+#endif
 
   interactor.addCommand(
     "add_current_directories",

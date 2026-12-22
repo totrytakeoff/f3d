@@ -168,7 +168,7 @@ std::string EncodeStatus(const std::string& name, const std::string& stage)
   return std::string(ConversionStatusPrefix) + name + '\x1f' + stage;
 }
 
-std::vector<fs::path> BuildConvertCommand(const fs::path& source)
+std::vector<fs::path> BuildConvertCommand(const fs::path& source, const std::string& mode)
 {
   const auto input = fs::absolute(source);
 #ifdef _WIN32
@@ -177,14 +177,19 @@ std::vector<fs::path> BuildConvertCommand(const fs::path& source)
     root / "share" / "f3d-clip" / "f3d_clip_win.py", "--convert-only", input };
 #else
   const auto launcher = f3d::utils::getEnv("F3D_CLIP_SWVIEW").value_or("/usr/bin/swview");
-  return { fs::path(launcher), "--convert-only", input };
+  std::vector<fs::path> command = { fs::path(launcher), "--convert-only", input };
+  if (mode == "auto" || mode == "brep")
+  {
+    command.emplace_back("--mode=" + mode);
+  }
+  return command;
 #endif
 }
 
 // Only the importer sees the display cache. Keep the CAD path for reload, state and file watching.
-fs::path RunConversionSync(const fs::path& source)
+fs::path RunConversionSync(const fs::path& source, const std::string& mode)
 {
-  const auto command = BuildConvertCommand(source);
+  const auto command = BuildConvertCommand(source, mode);
   std::vector<std::string> args;
   args.reserve(command.size());
   for (const auto& argument : command)

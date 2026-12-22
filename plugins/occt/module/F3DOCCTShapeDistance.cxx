@@ -29,6 +29,7 @@
 #include <TopoDS_Builder.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Solid.hxx>
+#include <gp_Mat.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 
@@ -198,6 +199,18 @@ bool SolidVolume(const TopoDS_Shape& shape, double& volume)
   return true;
 }
 
+bool AdaptiveVolumeProperties(const TopoDS_Shape& shape, GProp_GProps& props)
+{
+  const double err = BRepGProp::VolumeProperties(shape, props, 1e-12, Standard_True, Standard_False);
+  return std::isfinite(err) && err >= 0 && err <= 1e-6;
+}
+
+bool AdaptiveSurfaceProperties(const TopoDS_Shape& shape, GProp_GProps& props)
+{
+  const double err = BRepGProp::SurfaceProperties(shape, props, 1e-12, Standard_False);
+  return std::isfinite(err) && err >= 0 && err <= 1e-6;
+}
+
 class vtkF3DOCCTShapeDistanceCommand : public vtkCommand
 {
 public:
@@ -258,7 +271,18 @@ public:
 
   void Execute(vtkObject*, unsigned long eventId, void* callData) override
   {
-    if ((eventId != CommandEventId && eventId != InterferenceCommandEventId) || !callData)
+    if (!callData)
+    {
+      return;
+    }
+    if (eventId == MassCommandEventId)
+    {
+      auto& request = *static_cast<Request*>(callData);
+      request.Result = Status::UnsupportedData;
+      this->MeasureMass(request);
+      return;
+    }
+    if (eventId != CommandEventId && eventId != InterferenceCommandEventId)
     {
       return;
     }
@@ -291,6 +315,134 @@ protected:
   ~vtkF3DOCCTShapeDistanceCommand() override = default;
 
 private:
+  void MeasureMass(Request& request) const
+  {
+    request.VolumeA = 0.0;
+    request.AreaA = 0.0;
+    request.CentroidA = {};
+    request.InertiaA = {};
+    const TopoDS_Shape& shape = this->GetShape();
+    if (shape.IsNull())
+    {
+      request.Result = Status::NoShape;
+      return;
+    }
+    std::array<double, 16> matrix;
+    if (!Combine(request.ActorMatrixA, this->Placement, matrix) || !IsRigid(matrix))
+    {
+      request.Result = Status::UnsupportedTransform;
+      return;
+    }
+    request.Result = Status::ComputationFailed;
+    try
+    {
+      TopoDS_Solid solid;
+      std::size_t faces = 0, edges = 0;
+      const ShapeCheck check = CheckSingleClosedSolid(shape, solid, faces, edges);
+      if (check == ShapeCheck::TooComplex)
+      {
+        request.Result = Status::ComplexityExceeded;
+        return;
+      }
+      if (check != ShapeCheck::Ok)
+      {
+        request.Result = Status::InvalidShape;
+        return;
+      }
+
+      GProp_GProps volumeProps;
+      if (!AdaptiveVolumeProperties(solid, volumeProps))
+      {
+        return;
+      }
+      const double volume = volumeProps.Mass();
+      const gp_Pnt localCenter = volumeProps.CentreOfMass();
+      if (!std::isfinite(volume) || !(volume > 0.0) || !std::isfinite(localCenter.X()) ||
+        !std::isfinite(localCenter.Y()) || !std::isfinite(localCenter.Z()))
+      {
+        return;
+      }
+      GProp_GProps surfaceProps;
+      if (!AdaptiveSurfaceProperties(solid, surfaceProps))
+      {
+        return;
+      }
+      const double area = surfaceProps.Mass();
+      if (!std::isfinite(area) || !(area > 0.0))
+      {
+        return;
+      }
+
+      const gp_Mat localInertiaMat = volumeProps.MatrixOfInertia();
+      double localInertia[3][3];
+      for (int i = 0; i < 3; ++i)
+      {
+        for (int j = 0; j < 3; ++j)
+        {
+          localInertia[i][j] = localInertiaMat.Value(i + 1, j + 1);
+          if (!std::isfinite(localInertia[i][j]))
+          {
+            return;
+          }
+        }
+      }
+      double rotation[3][3];
+      for (int i = 0; i < 3; ++i)
+      {
+        for (int j = 0; j < 3; ++j)
+        {
+          rotation[i][j] = matrix[4 * i + j];
+        }
+      }
+      const double localCenterArray[3] = { localCenter.X(), localCenter.Y(), localCenter.Z() };
+      double worldCenter[3];
+      for (int i = 0; i < 3; ++i)
+      {
+        double sum = matrix[4 * i + 3];
+        for (int j = 0; j < 3; ++j)
+        {
+          sum += rotation[i][j] * localCenterArray[j];
+        }
+        if (!std::isfinite(sum))
+        {
+          return;
+        }
+        worldCenter[i] = sum;
+      }
+      double worldInertia[3][3];
+      for (int i = 0; i < 3; ++i)
+      {
+        for (int j = 0; j < 3; ++j)
+        {
+          double sum = 0.0;
+          for (int k = 0; k < 3; ++k)
+          {
+            for (int l = 0; l < 3; ++l)
+            {
+              sum += rotation[i][k] * localInertia[k][l] * rotation[j][l];
+            }
+          }
+          if (!std::isfinite(sum))
+          {
+            return;
+          }
+          worldInertia[i][j] = sum;
+        }
+      }
+
+      request.VolumeA = volume;
+      request.AreaA = area;
+      request.CentroidA = { worldCenter[0], worldCenter[1], worldCenter[2] };
+      request.InertiaA = { worldInertia[0][0], worldInertia[1][1], worldInertia[2][2],
+        worldInertia[0][1], worldInertia[0][2], worldInertia[1][2] };
+      request.Result = Status::Ok;
+    }
+    catch (const Standard_Failure&)
+    {
+      request.Result = Status::ComputationFailed;
+    }
+  }
+
   void Measure(const vtkF3DOCCTShapeDistanceCommand& other, Request& request) const
   {
     const TopoDS_Shape& shapeA = this->GetShape();

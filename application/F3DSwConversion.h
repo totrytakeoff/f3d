@@ -27,8 +27,10 @@ bool IsSolidWorks(const std::filesystem::path& path);
 std::string SanitizeStatusField(std::string text);
 std::string ParseProgressStage(const std::string& rawLine);
 std::string EncodeStatus(const std::string& name, const std::string& stage);
-std::vector<std::filesystem::path> BuildConvertCommand(const std::filesystem::path& source);
-std::filesystem::path RunConversionSync(const std::filesystem::path& source);
+std::vector<std::filesystem::path> BuildConvertCommand(
+  const std::filesystem::path& source, const std::string& mode = "");
+std::filesystem::path RunConversionSync(
+  const std::filesystem::path& source, const std::string& mode = "");
 
 // Asynchronous conversion subprocess. Owned by the main thread; a monitor thread drains the
 // pipes, reaps the child and exposes thread-safe progress and results.

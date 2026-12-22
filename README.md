@@ -2,11 +2,11 @@
 
 项目名称待定，正式工作目录为 `/home/myself/workspace/f3d`。目前基于 F3D 4.0.1 开发，命令和软件包暂沿用 `f3d-clip`，当前包修订为 `4.0.1-6`。
 
-提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、任意方向剖面工具和距离、孔径、夹角和表面间距测量。SolidWorks 输入已内置原生 OpenSW 转换器（模式 A 显示网格直读 / 模式 B OpenSW+OCCT B-Rep 三角化），无需安装 FreeCAD。开发版对 OCCT 读取的完整圆边支持解析直径和中心距。Linux 开发版静态 OCCT 构建在 SW 模式 B 可保留完整导出的 OCCT BRep，用 `./bin/swview --mode=brep 零件或装配路径` 打开；仅从标准本机 `swview-native` 缓存读取，显示网格、LocalBodies、部分转换、单体超 16 MiB 或总量超 64 MiB 时不带实体。最小表面距离在带可用 OCCT 形体的模型上优先使用 OCCT 曲面，缺少实体或计算失败时回退显示网格；SW BRep 的实体干涉需要两个闭合实体。该 SW BRep 结果不保证与原始 SolidWorks 一致，质量估算仍基于显示网格。精确建模与配合编辑仍在 CAD 中完成。
+提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、任意方向剖面工具和距离、孔径、夹角和表面间距测量。SolidWorks 输入已内置原生 OpenSW 转换器（模式 A 显示网格直读 / 模式 B OpenSW+OCCT B-Rep 三角化），无需安装 FreeCAD。开发版对 OCCT 读取的完整圆边支持解析直径和中心距。Linux 开发版静态 OCCT 构建在 SW 模式 B 可保留完整导出的 OCCT BRep，用 `./bin/swview --mode=brep 零件或装配路径` 打开；仅从标准本机 `swview-native` 缓存读取，显示网格、LocalBodies、部分转换、单体超 16 MiB 或总量超 64 MiB 时不带实体。单独打开一个 SW 原件后，可在「打开」按钮旁切换 auto/brep（命令 `sw_mode auto` 或 `sw_mode brep`）；按钮表示请求策略，实体可能回退。F5 沿用本次会话对该文件的选择，新文件仍用启动默认，Esc 可取消。最小表面距离在带可用 OCCT 形体的模型上优先使用 OCCT 曲面，缺少实体或计算失败时回退显示网格；SW BRep 的实体干涉需要两个闭合实体。该 SW BRep 结果不保证与原始 SolidWorks 一致。精确建模与配合编辑仍在 CAD 中完成。
 
 开发分支优化了大装配转换内存占用，增加转换进度显示和两种旧版 OLE 单实体零件的读取支持，适用范围和测试结果见 [项目现状](docs/PROJECT_STATUS.md)。这些改动尚未包含在下方发布包中。[Windows 4.0.1-7-win6 便携测试包](https://github.com/totrytakeoff/f3d/actions/runs/50832580607/artifacts/17452182531) 支持窗口内打开 SW、后台转换、取消重试、解析圆心吸附、物料清单、选中零件的质量估算、STEP 曲面间距与实体干涉检查；win6 不含本次 Linux 开发版的 SW 模式 B 实体保留功能。另见[构建记录](https://github.com/totrytakeoff/f3d/actions/runs/50832580607)。
 
-开发版可点击「清单」查看、筛选并导出 SolidWorks [装配物料清单](docs/BOM.md)。选中单件后点击「属性」，可以[估算闭合显示网格的体积、质心、质量和惯量](docs/MASS_PROPERTIES.md)。质量和惯量需要手填均匀密度。直接打开 STEP，或在 Linux 开发版静态 OCCT 构建的模式 B 中保留两个闭合实体的 SW 模型上，按住 Ctrl 加选第二个实体，在「属性」中点击「检查实体干涉」可查看交集体积。
+开发版可点击「清单」查看、筛选并导出 SolidWorks [装配物料清单](docs/BOM.md)。选中单件后点击「属性」，可以[估算体积、质心、质量和惯量](docs/MASS_PROPERTIES.md)。所选零件对应一个具有刚性位姿的有效 OCCT 闭合实体时，STEP 和支持的 SW 模型优先按实体积分；其他情况回退原显示网格估算。质量和惯量需要手填均匀密度。直接打开 STEP，或在 Linux 开发版静态 OCCT 构建的模式 B 中保留两个闭合实体的 SW 模型上，按住 Ctrl 加选第二个实体，在「属性」中点击「检查实体干涉」可查看交集体积。
 
 ## 下载
 

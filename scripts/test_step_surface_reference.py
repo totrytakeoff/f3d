@@ -61,8 +61,9 @@ def run_case(draw, viewer, directory, case):
 
     script = directory / f"{name}.txt"
     clip = "clip_axis -z\nclip_origin 0 0 0\nclip_cap on\n" if clipped else ""
+    mass_command = "mass_properties 7850\n" if name == "rotated" else ""
     script.write_text(f"select_pick {first[0]} {first[1]}\n"
-                      f"{clip}select_pick {second[0]} {second[1]} toggle\n"
+                      f"{mass_command}{clip}select_pick {second[0]} {second[1]} toggle\n"
                       "interference_check\ninterference_check\nclip_axis off\n"
                       f"measure_mode gap\nmeasure_pick {first[0]} {first[1]}\n"
                       f"{clip}measure_pick {second[0]} {second[1]}\nmeasure_report\n",
@@ -82,7 +83,20 @@ def run_case(draw, viewer, directory, case):
     for line in log.splitlines():
         if '"volume_mm3"' in line:
             row, _ = json.JSONDecoder().raw_decode(line[line.index("{"):])
-            results.append(row)
+            if "geometry_source" in row:
+                assert name == "rotated" and row["geometry_source"] == "occt_solid", row
+                # A 20 x 2 x 4 mm box rotated by 45 degrees about Z.
+                mass = 160 * 7850e-9
+                check(row["mass_kg"], mass, "rotated mass")
+                inertia = row["inertia_kg_mm2"]
+                for key, factor in (("ixx", 218 / 12), ("iyy", 218 / 12),
+                                    ("izz", 404 / 12), ("ixy", -16.5),
+                                    ("ixz", 0), ("iyz", 0)):
+                    check(inertia[key], mass * factor, f"rotated {key}")
+            else:
+                results.append(row)
+    if name == "rotated" and '"geometry_source"' not in log:
+        raise AssertionError("missing rotated mass properties")
     if len(results) != 2 or results[0] != results[1]:
         raise AssertionError(f"{name}: missing or inconsistent solid results\n{log}")
     check(results[0]["volume_mm3"], volume, f"{name} viewer volume")

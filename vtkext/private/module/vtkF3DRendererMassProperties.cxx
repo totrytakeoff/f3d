@@ -277,6 +277,110 @@ bool vtkF3DRenderer::EstimateMassProperties(const std::optional<double>& density
     }
   }
 
+  // Prefer the exact OCCT solid for a single selected actor when the in-memory
+  // shape reference is still live. Any failure safely falls back to the mesh.
+  if (this->SelectedEntries.size() == 1)
+  {
+    vtkActor* actor = this->SelectedEntries[0].Actor.GetPointer();
+    vtkPolyDataMapper* mapper =
+      actor ? vtkPolyDataMapper::SafeDownCast(actor->GetMapper()) : nullptr;
+    vtkPolyData* data = mapper ? mapper->GetInput() : nullptr;
+    vtkTypeUInt64Array* marker = nullptr;
+    vtkCommand* command = nullptr;
+    vtkMatrix4x4* actorMatrix = actor ? actor->GetMatrix() : nullptr;
+    if (data && MatrixIsFinite(actorMatrix) && FindOCCTShapeCommand(data, marker, command))
+    {
+      F3DOCCTDistanceProtocol::Request request;
+      for (int row = 0; row < 4; ++row)
+      {
+        for (int column = 0; column < 4; ++column)
+        {
+          request.ActorMatrixA[static_cast<std::size_t>(4 * row + column)] =
+            actorMatrix->Element[row][column];
+        }
+      }
+      command->Execute(marker, F3DOCCTDistanceProtocol::MassCommandEventId, &request);
+      if (request.Result == F3DOCCTDistanceProtocol::Status::Ok)
+      {
+        const double scale2 = scale * scale;
+        const double scale3 = scale2 * scale;
+        const double scale5 = scale3 * scale2;
+        bool valid = std::isfinite(scale2) && std::isfinite(scale3) && std::isfinite(scale5) &&
+          std::isfinite(request.VolumeA) && request.VolumeA > 0.0 && std::isfinite(request.AreaA) &&
+          request.AreaA > 0.0;
+        for (double value : request.CentroidA)
+        {
+          valid = valid && std::isfinite(value);
+        }
+        for (double value : request.InertiaA)
+        {
+          valid = valid && std::isfinite(value);
+        }
+        const double volumeMm3 = request.VolumeA * scale3;
+        const double areaMm2 = request.AreaA * scale2;
+        const double centroidMm[3] = { request.CentroidA[0] * scale, request.CentroidA[1] * scale,
+          request.CentroidA[2] * scale };
+        double inertiaMm5[6];
+        for (std::size_t i = 0; i < 6; ++i)
+        {
+          inertiaMm5[i] = request.InertiaA[i] * scale5;
+        }
+        valid = valid && std::isfinite(volumeMm3) && volumeMm3 > 0.0 && std::isfinite(areaMm2) &&
+          areaMm2 > 0.0 && std::isfinite(centroidMm[0]) && std::isfinite(centroidMm[1]) &&
+          std::isfinite(centroidMm[2]);
+        for (double value : inertiaMm5)
+        {
+          valid = valid && std::isfinite(value);
+        }
+        if (valid)
+        {
+          F3DMassProperties::Result occtResult;
+          occtResult.Valid = true;
+          occtResult.FromOCCT = true;
+          occtResult.VolumeMm3 = volumeMm3;
+          occtResult.SurfaceAreaMm2 = areaMm2;
+          occtResult.CentroidMm = { centroidMm[0], centroidMm[1], centroidMm[2] };
+          if (densityKgPerM3)
+          {
+            const double densityKgPerMm3 =
+              *densityKgPerM3 * F3DMassProperties::KgPerCubicMeterToKgPerCubicMillimeter;
+            const double massKg = volumeMm3 * densityKgPerMm3;
+            double inertiaKgMm2[6];
+            for (std::size_t i = 0; i < 6; ++i)
+            {
+              inertiaKgMm2[i] = inertiaMm5[i] * densityKgPerMm3;
+            }
+            bool densityValid = std::isfinite(densityKgPerMm3) && std::isfinite(massKg);
+            for (double value : inertiaKgMm2)
+            {
+              densityValid = densityValid && std::isfinite(value);
+            }
+            if (densityValid)
+            {
+              occtResult.HasDensity = true;
+              occtResult.DensityKgPerM3 = *densityKgPerM3;
+              occtResult.HasMass = true;
+              occtResult.MassKg = massKg;
+              occtResult.Ixx = inertiaKgMm2[0];
+              occtResult.Iyy = inertiaKgMm2[1];
+              occtResult.Izz = inertiaKgMm2[2];
+              occtResult.Ixy = inertiaKgMm2[3];
+              occtResult.Ixz = inertiaKgMm2[4];
+              occtResult.Iyz = inertiaKgMm2[5];
+              result = occtResult;
+              return true;
+            }
+          }
+          else
+          {
+            result = occtResult;
+            return true;
+          }
+        }
+      }
+    }
+  }
+
   struct ActorGeometry
   {
     vtkActor* Actor;

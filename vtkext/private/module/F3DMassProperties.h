@@ -33,6 +33,9 @@ struct Options
 struct Result
 {
   bool Valid = false;
+  // True when geometry came from an exact OCCT B-rep solid; false for the
+  // tessellated display mesh fallback.
+  bool FromOCCT = false;
 
   // Geometry-only results, always available when Valid is true.
   double VolumeMm3 = 0.0;

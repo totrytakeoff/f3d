@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Viewer script regressions for on-demand mass properties of display meshes.
+"""Viewer script regressions for on-demand mass properties of display meshes and STEP solids.
 
-Uses self-contained embedded glTF box models only, no private fixtures.
+Uses embedded glTF boxes and the repository STEP fixture, no private fixtures.
 """
 
 import argparse
@@ -160,6 +160,7 @@ def check_close(actual, expected, label):
 
 
 def check_properties(actual, expected, label):
+    assert actual["geometry_source"] == "display_mesh", actual
     for key in ("volume_mm3", "surface_area_mm2"):
         check_close(actual[key], expected[key], f"{label}.{key}")
     for index, value in enumerate(expected["centroid_mm"]):
@@ -227,6 +228,43 @@ def run_viewer(viewer, model, temp_root, commands, name, camera, expect_success=
     return text, extract_json_lines(text)
 
 
+def check_step_mass(viewer, temp_root):
+    model = ROOT / "testing/measurements/pair.step"
+    camera = ["--resolution=800,800", "--camera-position=12,0,104",
+              "--camera-focal-point=12,0,4", "--camera-view-up=0,1,0",
+              "--camera-view-angle=30", "--camera-orthographic=false"]
+    R, r, h, rho = 10.0, 5.123456, 4.0, 7850.0
+    volume = math.pi * (R * R - r * r) * h
+    area = 2 * math.pi * ((R + r) * h + R * R - r * r)
+    mass = volume * rho * 1e-9
+    ixx = mass * (3 * (R * R + r * r) + h * h) / 12
+    izz = mass * (R * R + r * r) / 2
+    for x, pick in ((0.0, "select_pick 300 400"), (24.0, "select_pick 500 400")):
+        _, objects = run_viewer(viewer, model, temp_root,
+                                [pick, "mass_properties", "mass_properties 7850"],
+                                "mass_" + str(int(x)), camera)
+        props = [o for o in objects if "geometry_source" in o]
+        assert len(props) == 2, objects
+        assert [prop["density_kg_m3"] for prop in props] == [None, rho]
+        for prop in props:
+            assert prop["geometry_source"] == "occt_solid"
+            check_close(prop["volume_mm3"], volume, "volume_mm3")
+            check_close(prop["surface_area_mm2"], area, "surface_area_mm2")
+            for i, value in enumerate((x, 0.0, 2.0)):
+                check_close(prop["centroid_mm"][i], value, f"centroid_{i}")
+            if prop["density_kg_m3"] is None:
+                assert prop["mass_kg"] is None and prop["inertia_kg_mm2"] is None
+            else:
+                check_close(prop["density_kg_m3"], rho, "density_kg_m3")
+                check_close(prop["mass_kg"], mass, "mass_kg")
+                inertia = prop["inertia_kg_mm2"]
+                check_close(inertia["ixx"], ixx, "ixx")
+                check_close(inertia["iyy"], ixx, "iyy")
+                check_close(inertia["izz"], izz, "izz")
+                for key in ("ixy", "ixz", "iyz"):
+                    check_close(inertia[key], 0.0, key)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--viewer", default=str(ROOT / "bin/f3d-clip"))
@@ -241,6 +279,8 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="mass-properties-") as temp_name:
         temp_root = Path(temp_name).resolve()
+        check_step_mass(viewer, temp_root)
+        print("PASS step-solid-mass")
         model, model_bin = write_box_gltf(temp_root, "box", matrix)
         original_gltf = model.read_bytes()
         original_bin = model_bin.read_bytes()

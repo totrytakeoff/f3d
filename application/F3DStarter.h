@@ -129,6 +129,7 @@ private:
   {
     std::map<std::filesystem::path, std::filesystem::path> Display;
     std::set<std::filesystem::path> Failed;
+    std::map<std::filesystem::path, std::string> Modes;
   };
 
   /**

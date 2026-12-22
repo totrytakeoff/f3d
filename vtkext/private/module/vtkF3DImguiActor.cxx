@@ -1596,6 +1596,62 @@ void vtkF3DImguiActor::RenderToolbar(vtkOpenGLRenderWindow* renWin)
       }
       ImGui::SameLine();
     }
+#if defined(__linux__)
+    std::string swMode;
+    if (!this->FileName.starts_with(SW_CONVERSION_STATUS_PREFIX))
+    {
+      if (this->FileName.ends_with(" [SW:brep]"))
+      {
+        swMode = "brep";
+      }
+      else if (this->FileName.ends_with(" [SW:auto]"))
+      {
+        swMode = "auto";
+      }
+      else if (this->FileName.ends_with(" [SW:mesh]"))
+      {
+        swMode = "mesh";
+      }
+    }
+    if (!swMode.empty())
+    {
+      const char* swModeLabel =
+        swMode == "brep" ? "SW 实体" : (swMode == "auto" ? "SW 自动" : "SW 网格");
+      if (ImGui::SmallButton(swModeLabel))
+      {
+        ImGui::OpenPopup("##SwConversionMode");
+      }
+      if (ImGui::IsItemHovered())
+      {
+        ImGui::SetTooltip("SolidWorks 转换模式");
+      }
+      const float swPopupMaxWidth = std::max(160.0f, viewport->WorkSize.x - 24.0f);
+      ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(swPopupMaxWidth, 1.0e9f));
+      if (ImGui::BeginPopup("##SwConversionMode"))
+      {
+        if (ImGui::MenuItem("自动 · 优先显示网格", nullptr, swMode == "auto"))
+        {
+          if (swMode != "auto")
+          {
+            triggerCmd("sw_mode auto");
+          }
+        }
+        if (ImGui::MenuItem("实体 · 优先解析曲面", nullptr, swMode == "brep"))
+        {
+          if (swMode != "brep")
+          {
+            triggerCmd("sw_mode brep");
+          }
+        }
+        ImGui::Separator();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + swPopupMaxWidth - 24.0f);
+        ImGui::TextDisabled("实体转换更慢，部分零件会回退网格；Esc 可取消");
+        ImGui::PopTextWrapPos();
+        ImGui::EndPopup();
+      }
+      ImGui::SameLine();
+    }
+#endif
     if (toggleBtn("装配树", this->SceneHierarchyVisible))
     {
       triggerCmd("toggle ui.scene_hierarchy.enable");
@@ -2053,8 +2109,8 @@ void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
     if (selectedNodeCount == 1)
     {
       ImGui::Separator();
-      ImGui::TextUnformatted("体积 / 质量估算");
-      ImGui::TextDisabled("选中显示网格 · 均匀密度（kg/m³，可留空）");
+      ImGui::TextUnformatted("体积 / 质量计算");
+      ImGui::TextDisabled("优先 OCCT 闭合实体 · 回退显示网格 · 均匀密度（kg/m³，可留空）");
       ImGui::SetNextItemWidth(-1.0f);
       if (ImGui::InputTextWithHint("##mass_density", "密度 kg/m³（可选，留空表示无密度）",
             this->MassDensity, IM_ARRAYSIZE(this->MassDensity)))
@@ -2064,9 +2120,9 @@ void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
       if (ImGui::IsItemHovered())
       {
         ImGui::SetTooltip("手动输入均匀密度（kg/m³）；留空表示无密度。不会从材料或旧数据推断，"
-                          "切换选择后清空。");
+                          "切换选择后清空。几何优先取 OCCT 闭合实体，无法获取时回退显示网格。");
       }
-      if (ImGui::Button("估算体积 / 质量"))
+      if (ImGui::Button("计算体积 / 质量"))
       {
         std::optional<double> density;
         std::string parseError;
@@ -2107,6 +2163,18 @@ void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
       if (this->MassHasResult && this->MassResult.Valid)
       {
         const F3DMassProperties::Result& result = this->MassResult;
+        if (result.FromOCCT)
+        {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.95f, 0.55f, 1.0f));
+          ImGui::TextUnformatted("几何来源：OCCT 闭合实体");
+          ImGui::PopStyleColor();
+        }
+        else
+        {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.78f, 0.35f, 1.0f));
+          ImGui::TextUnformatted("几何来源：显示网格估算（未检测自交）");
+          ImGui::PopStyleColor();
+        }
         ImGui::Text("表面积：%s mm²", FormatMassNumber(result.SurfaceAreaMm2).c_str());
         ImGui::Text("体积：%s mm³", FormatMassNumber(result.VolumeMm3).c_str());
         ImGui::Text("世界质心：(%s, %s, %s) mm", FormatMassNumber(result.CentroidMm[0]).c_str(),
@@ -2128,7 +2196,14 @@ void vtkF3DImguiActor::RenderPartProperties(vtkOpenGLRenderWindow* renWin)
         {
           ImGui::TextDisabled("质量与质心惯性矩阵：未计算（未提供密度）");
         }
-        ImGui::TextDisabled("均匀密度；基于显示网格；未检测自交；剖切不截断原始几何。");
+        if (result.FromOCCT)
+        {
+          ImGui::TextDisabled("手填均匀密度；基于 OCCT 闭合实体；剖切不截断原始几何。");
+        }
+        else
+        {
+          ImGui::TextDisabled("手填均匀密度；基于显示网格估算；未检测自交；剖切不截断原始几何。");
+        }
       }
     }
 

@@ -150,9 +150,9 @@ f3d_plugin_build(
   FREEDESKTOP
 )
 
-# Enable SW glTF OCCT BRep consumption only when the static OCCT plugin is
-# available in the same binary, using the actual public vtkext target.
-if(F3D_PLUGIN_IS_STATIC AND TARGET vtkext)
+# ValidateSwCachePath requires Linux lstat and XDG paths. Other platforms cannot
+# accept these attachments and a separate vtkext DLL cannot link back to libf3d.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND F3D_PLUGIN_IS_STATIC AND TARGET vtkext)
   target_compile_definitions(vtkext PRIVATE F3D_MODULE_OCCT_SW_BREP)
 endif()
 

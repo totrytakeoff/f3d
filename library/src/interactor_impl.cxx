@@ -1707,15 +1707,21 @@ interactor& interactor_impl::initCommands()
       {
         fail("no active camera available");
       }
-      // Full camera snapshot restored on scope exit, including on exceptions.
+      // Full camera snapshot and benchmark rotation flag restored on scope exit, including on
+      // exceptions.
       vtkNew<vtkCamera> savedCamera;
       savedCamera->DeepCopy(cam);
       struct CameraGuard
       {
         vtkCamera* Cam;
         vtkCamera* Saved;
-        ~CameraGuard() { this->Cam->DeepCopy(this->Saved); }
-      } cameraGuard{ cam, savedCamera.Get() };
+        vtkF3DRenderer* Renderer;
+        ~CameraGuard()
+        {
+          this->Cam->DeepCopy(this->Saved);
+          this->Renderer->CadBenchmarkRotating = false;
+        }
+      } cameraGuard{ cam, savedCamera.Get(), ren };
 
       auto elapsedMs = []()
       {
@@ -1727,6 +1733,7 @@ interactor& interactor_impl::initCommands()
       // First frame (unrecorded), then unrecorded warmup rotations, then measured frames.
       this->Internals->Window.render();
       log::info("BENCHMARK_CAD_FIRST_FRAME");
+      ren->CadBenchmarkRotating = true;
       for (int i = 0; i < warmup; ++i)
       {
         cam->Azimuth(angle);
@@ -1741,6 +1748,7 @@ interactor& interactor_impl::initCommands()
         this->Internals->Window.render();
         frameMs.push_back(elapsedMs() - start);
       }
+      ren->CadBenchmarkRotating = false;
 
       cam->DeepCopy(savedCamera);
       this->Internals->Window.render();

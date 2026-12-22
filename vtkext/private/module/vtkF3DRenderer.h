@@ -423,6 +423,11 @@ public:
   void SetInteractionStyle(const std::string& style);
 
   /**
+   * Set by benchmark_cad while rotating the camera so LOD can be exercised without input events.
+   */
+  bool CadBenchmarkRotating = false;
+
+  /**
    * Reimplemented to configure:
    *  - ActorsProperties
    *  - Timer

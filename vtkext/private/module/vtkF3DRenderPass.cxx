@@ -19,6 +19,7 @@
 #include <vtkInformation.h>
 #include <vtkInformationIntegerKey.h>
 #include <vtkInteractorObserver.h>
+#include <vtkInteractorStyle.h>
 #include <vtkLightsPass.h>
 #include <vtkMath.h>
 #include <vtkMatrix4x4.h>
@@ -61,6 +62,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <sstream>
 #include <vector>
 
@@ -87,6 +89,37 @@ int GetCadCullMode()
     return 2;
   }();
   return mode;
+}
+
+bool IsCadLodEnabled()
+{
+  static const bool enabled = []()
+  {
+    const char* value = std::getenv("F3D_CAD_LOD");
+    return value && value[0] == '1' && value[1] == '\0';
+  }();
+  return enabled;
+}
+
+bool IsCameraInteractionActive(vtkRenderer* renderer)
+{
+  vtkRenderWindow* renderWindow = renderer ? renderer->GetRenderWindow() : nullptr;
+  if (!renderWindow)
+  {
+    return false;
+  }
+  vtkRenderWindowInteractor* interactor = renderWindow->GetInteractor();
+  if (!interactor)
+  {
+    return false;
+  }
+  vtkInteractorStyle* style = vtkInteractorStyle::SafeDownCast(interactor->GetInteractorStyle());
+  if (!style)
+  {
+    return false;
+  }
+  const int state = style->GetState();
+  return state == VTKIS_ROTATE || state == VTKIS_PAN || state == VTKIS_SPIN || state == VTKIS_DOLLY;
 }
 
 // Cheap structural checks on an already-resolved mapper input.
@@ -335,6 +368,51 @@ bool BoundsOutsideFrustum(const double bounds[6], const double planes[24], doubl
   }
   return false;
 }
+
+// True only when the whole world AABB projects to a small, finite screen-space box.
+// Any corner behind or on the camera plane keeps the actor conservatively.
+bool IsProjectedBoundsSmall(const double bounds[6], vtkMatrix4x4* worldToClip, double viewportWidth,
+  double viewportHeight, double maxPixels)
+{
+  if (!worldToClip || !std::isfinite(viewportWidth) || !std::isfinite(viewportHeight) ||
+    viewportWidth <= 0.0 || viewportHeight <= 0.0)
+  {
+    return false;
+  }
+  double minX = std::numeric_limits<double>::infinity();
+  double maxX = -minX;
+  double minY = minX;
+  double maxY = -minX;
+  for (int i = 0; i < 8; i++)
+  {
+    const double x = bounds[(i & 1) ? 1 : 0];
+    const double y = bounds[(i & 2) ? 3 : 2];
+    const double z = bounds[(i & 4) ? 5 : 4];
+    const double cx = worldToClip->GetElement(0, 0) * x + worldToClip->GetElement(0, 1) * y +
+      worldToClip->GetElement(0, 2) * z + worldToClip->GetElement(0, 3);
+    const double cy = worldToClip->GetElement(1, 0) * x + worldToClip->GetElement(1, 1) * y +
+      worldToClip->GetElement(1, 2) * z + worldToClip->GetElement(1, 3);
+    const double cw = worldToClip->GetElement(3, 0) * x + worldToClip->GetElement(3, 1) * y +
+      worldToClip->GetElement(3, 2) * z + worldToClip->GetElement(3, 3);
+    if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cw) || cw <= 1e-9)
+    {
+      return false;
+    }
+    const double nx = cx / cw;
+    const double ny = cy / cw;
+    if (!std::isfinite(nx) || !std::isfinite(ny))
+    {
+      return false;
+    }
+    minX = std::min(minX, nx);
+    maxX = std::max(maxX, nx);
+    minY = std::min(minY, ny);
+    maxY = std::max(maxY, ny);
+  }
+  const double widthPixels = 0.5 * (maxX - minX) * viewportWidth;
+  const double heightPixels = 0.5 * (maxY - minY) * viewportHeight;
+  return std::max(widthPixels, heightPixels) < maxPixels;
+}
 }
 
 // ----------------------------------------------------------------------------
@@ -386,47 +464,59 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
   // Cull static mesh actors outside the camera frustum from the main pass only.
   // Reflection props are kept complete below, and the main props order is preserved.
   const int cullMode = GetCadCullMode();
-  bool cullEnabled = cullMode != 0 && !this->UseRaytracing && s->GetRenderer() != nullptr;
+  const bool lodRequested = IsCadLodEnabled();
+  vtkRenderer* renderer = s->GetRenderer();
+  bool passesAvailable = !this->UseRaytracing && renderer != nullptr;
   double planes[24];
   vtkCamera* camera = nullptr;
   double viewWorldHeight = 0.0;
   double pixelMargin = 0.0;
   double viewportHeight = 0.0;
-  if (cullEnabled)
+  double viewportWidth = 0.0;
+  bool sceneMetrics = false;
+  const bool largeScene = s->GetPropArrayCount() >= 256;
+  if (passesAvailable)
   {
-    vtkRenderer* renderer = s->GetRenderer();
     camera = renderer->GetActiveCamera();
     const int* viewportSize = renderer->GetSize();
     if (viewportSize)
     {
+      viewportWidth = viewportSize[0];
       viewportHeight = viewportSize[1];
     }
-    // Small scenes skip culling before any camera work in automatic mode.
-    if (cullMode == 2 && s->GetPropArrayCount() < 256)
+    const bool needMetrics = cullMode == 1 || (largeScene && (cullMode != 0 || lodRequested));
+    if (needMetrics && IsConventionalCamera(camera, renderer))
     {
-      cullEnabled = false;
-    }
-    if (cullEnabled && !IsConventionalCamera(camera, renderer))
-    {
-      cullEnabled = false;
-    }
-    if (cullEnabled)
-    {
-      cullEnabled = EstimateViewWorldHeight(
-        this->Bounds, camera, viewportHeight, viewWorldHeight, pixelMargin);
-    }
-    if (cullEnabled && cullMode == 2)
-    {
-      // Automatic mode: only large scenes viewed clearly zoomed in benefit from culling.
-      const double diagonal = vtkBoundingBox(this->Bounds).GetDiagonalLength();
-      cullEnabled = std::isfinite(diagonal) && diagonal > 3.0 * viewWorldHeight;
-    }
-    if (cullEnabled)
-    {
-      cullEnabled = GetNormalizedFrustumPlanes(camera, renderer->GetTiledAspectRatio(), planes);
+      sceneMetrics =
+        EstimateViewWorldHeight(this->Bounds, camera, viewportHeight, viewWorldHeight, pixelMargin);
     }
   }
+  const double diagonal = sceneMetrics ? vtkBoundingBox(this->Bounds).GetDiagonalLength() : 0.0;
+  bool cullEnabled =
+    cullMode != 0 && sceneMetrics && (cullMode == 1 || largeScene) && viewportHeight > 0.0;
+  if (cullEnabled && cullMode != 1)
+  {
+    cullEnabled = std::isfinite(diagonal) && diagonal > 3.0 * viewWorldHeight;
+  }
+  if (cullEnabled)
+  {
+    cullEnabled = GetNormalizedFrustumPlanes(camera, renderer->GetTiledAspectRatio(), planes);
+  }
+  const vtkF3DRenderer* f3dRenderer = vtkF3DRenderer::SafeDownCast(renderer);
+  const bool benchmarkRotating = f3dRenderer && f3dRenderer->CadBenchmarkRotating;
+  bool lodEnabled = lodRequested && sceneMetrics && largeScene && viewportWidth > 0.0 &&
+    viewportHeight > 0.0 && std::isfinite(diagonal) && diagonal <= 3.0 * viewWorldHeight &&
+    (benchmarkRotating || IsCameraInteractionActive(renderer));
+  vtkMatrix4x4* worldToClip = nullptr;
+  if (lodEnabled)
+  {
+    worldToClip =
+      camera->GetCompositeProjectionTransformMatrix(renderer->GetTiledAspectRatio(), -1.0, 1.0);
+    lodEnabled = worldToClip != nullptr;
+  }
+  constexpr double lodMaxPixels = 8.0;
   int culledCount = 0;
+  int lodSkippedCount = 0;
 
   // assign props to the correct pass
   vtkProp* const* props = s->GetPropArray();
@@ -460,6 +550,7 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
         }
 
         bool cull = false;
+        bool lodSkip = false;
         if (actor)
         {
           vtkPolyDataMapper* polyMapper = vtkPolyDataMapper::SafeDownCast(actor->GetMapper());
@@ -534,18 +625,34 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
                 }
               }
 
-              if (cullEnabled && !isGrid && IsStaticTriangleCandidate(actor, polyMapper, input))
+              if ((cullEnabled || lodEnabled) && !isGrid &&
+                IsStaticTriangleCandidate(actor, polyMapper, input))
               {
                 double worldBounds[6];
                 if (ComputeWorldBounds(input->GetBounds(), actor->GetMatrix(), worldBounds))
                 {
-                  const double dx = worldBounds[1] - worldBounds[0];
-                  const double dy = worldBounds[3] - worldBounds[2];
-                  const double dz = worldBounds[5] - worldBounds[4];
-                  const double margin =
-                    std::max(0.02 * std::sqrt(dx * dx + dy * dy + dz * dz), pixelMargin);
-                  cull = BoundsOutsideFrustum(worldBounds, planes, margin) &&
-                    !HasSkinningOrMorphing(actor, input);
+                  bool cullCandidate = false;
+                  if (cullEnabled)
+                  {
+                    const double dx = worldBounds[1] - worldBounds[0];
+                    const double dy = worldBounds[3] - worldBounds[2];
+                    const double dz = worldBounds[5] - worldBounds[4];
+                    const double margin =
+                      std::max(0.02 * std::sqrt(dx * dx + dy * dy + dz * dz), pixelMargin);
+                    cullCandidate = BoundsOutsideFrustum(worldBounds, planes, margin);
+                  }
+                  bool lodCandidate = false;
+                  if (lodEnabled && !cullCandidate &&
+                    actor->GetProperty()->GetOpacity() >= 1.0 - 1e-6)
+                  {
+                    lodCandidate = IsProjectedBoundsSmall(
+                      worldBounds, worldToClip, viewportWidth, viewportHeight, lodMaxPixels);
+                  }
+                  if ((cullCandidate || lodCandidate) && !HasSkinningOrMorphing(actor, input))
+                  {
+                    cull = cullCandidate;
+                    lodSkip = lodCandidate;
+                  }
                 }
               }
             }
@@ -555,6 +662,10 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
         if (cull)
         {
           culledCount++;
+        }
+        else if (lodSkip)
+        {
+          lodSkippedCount++;
         }
         else
         {
@@ -578,6 +689,17 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
       F3DLog::Print(F3DLog::Severity::Info,
         "F3D_CAD_CULL: culled " + std::to_string(culledCount) + " of " +
           std::to_string(this->MainProps.size() + culledCount) + " main pass props");
+    }
+  }
+  if (lodEnabled)
+  {
+    static std::atomic<bool> loggedLod{ false };
+    if (!loggedLod.exchange(true))
+    {
+      F3DLog::Print(F3DLog::Severity::Info,
+        "F3D_CAD_LOD: skipped " + std::to_string(lodSkippedCount) + " of " +
+          std::to_string(this->MainProps.size() + culledCount + lodSkippedCount) +
+          " main pass props");
     }
   }
 

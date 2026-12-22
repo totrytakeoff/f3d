@@ -2,12 +2,15 @@
 """Exercise measurement math, rendered UI and real model-ray picks."""
 
 import argparse
+import hashlib
 import json
+import os
 import shutil
 import struct
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_sw_conversion import (
@@ -90,7 +93,7 @@ def main():
     shifted_step.write_text(
         pair_step_text.replace("(24.,0.,0.)", "(24.,7.,0.)", 1), encoding="utf-8")
 
-    def run_case(name, model, commands, expected, camera=default_camera, forbidden=()):
+    def run_case(name, model, commands, expected, camera=default_camera, forbidden=(), env=None):
         script = output / (name + ".txt")
         script.write_text("\n".join([*commands, "measure_report"]) + "\n")
         log = output / (name + ".log")
@@ -99,7 +102,8 @@ def main():
                             "--filename=false", "--loading-progress=false",
                             "--command-script=" + str(script),
                             "--output=" + str(output / (name + ".png"))],
-                           stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=60)
+                           stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=60,
+                           env=env)
         text = log.read_text()
         for fragment in expected:
             if fragment not in text:
@@ -364,6 +368,65 @@ def main():
                  ["measure_mode rim", "measure_pick 300 400"],
                  ["直径：10.247", "几何来源：显示网格；", "输入单位：mm"],
                  sw_camera, forbidden=["OCCT", "解析圆心"])
+
+        if sys.platform.startswith("linux"):
+            # SW-converted B-Rep glTF supplies OCCT surfaces only from the
+            # private cache layout; invalid or misplaced files fall back to mesh.
+            with tempfile.TemporaryDirectory(prefix="f3d_measure_cache_") as tmp:
+                cache_root = Path(tmp)
+                cache_env = {**os.environ, "XDG_CACHE_HOME": str(cache_root)}
+                native_dir = cache_root / "swview-native"
+                gap_commands = ["measure_mode gap", "measure_units mm",
+                                "measure_pick 300 400", "measure_pick 500 470"]
+                fallback = ["几何来源：显示网格；", "显示网格回退：未附带 OCCT 曲面数据"]
+                no_surface = ["几何来源：OCCT 曲面；", "已计算两个完整 OCCT 曲面"]
+
+                def cached_path(tag):
+                    digest = hashlib.sha256(tag.encode("utf-8")).hexdigest()
+                    return native_dir / f"{digest}.model" / "sw.gltf"
+
+                brep_gltf = cached_path("pair-shifted-brep")
+                export_step_gltf(shifted_step, brep_gltf, tess_bin)
+
+                def copy_cached(tag):
+                    target = cached_path(tag)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(brep_gltf, target)
+                    shutil.copyfile(brep_gltf.with_suffix(".bin"),
+                                    target.with_suffix(".bin"))
+                    return target
+
+                run_case("cad-gltf-brep-gap", brep_gltf, gap_commands,
+                         ["距离：5.000 mm", "几何来源：OCCT 曲面；",
+                          "算法容差 1e-7 模型单位"],
+                         sw_camera, forbidden=["显示网格", "5.095"], env=cache_env)
+
+                bad_view = json.loads(brep_gltf.read_text(encoding="utf-8"))
+                for mesh in bad_view["meshes"]:
+                    for primitive in mesh["primitives"]:
+                        primitive["extras"]["f3dOcctBrepV1"] = len(bad_view["bufferViews"])
+                bad_view_gltf = copy_cached("pair-shifted-bad-view")
+                bad_view_gltf.write_text(json.dumps(bad_view), encoding="utf-8")
+                run_case("cad-gltf-brep-bad-view", bad_view_gltf, gap_commands,
+                         fallback, sw_camera, forbidden=no_surface, env=cache_env)
+
+                shared_view = json.loads(brep_gltf.read_text(encoding="utf-8"))
+                accessor_view = shared_view["accessors"][0]["bufferView"]
+                for mesh in shared_view["meshes"]:
+                    for primitive in mesh["primitives"]:
+                        primitive["extras"]["f3dOcctBrepV1"] = accessor_view
+                shared_view_gltf = copy_cached("pair-shifted-accessor-view")
+                shared_view_gltf.write_text(json.dumps(shared_view), encoding="utf-8")
+                run_case("cad-gltf-brep-accessor-view", shared_view_gltf, gap_commands,
+                         fallback, sw_camera, forbidden=no_surface, env=cache_env)
+
+                moved_gltf = cache_root / "moved-out" / "sw.gltf"
+                moved_gltf.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(brep_gltf), str(moved_gltf))
+                shutil.move(str(brep_gltf.with_suffix(".bin")),
+                            str(moved_gltf.with_suffix(".bin")))
+                run_case("cad-gltf-brep-outside-cache", moved_gltf, gap_commands,
+                         fallback, sw_camera, forbidden=no_surface, env=cache_env)
 
     # Unit detection from glTF generator, using a synthetic SLDPRT converted by the real converter.
     sw_dir = output / "中文目录"

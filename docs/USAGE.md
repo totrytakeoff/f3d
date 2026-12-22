@@ -62,14 +62,14 @@ swview 装配体.SLDASM
 `swview` 做的事（**零 FreeCAD 依赖**）：
 
 1. 内置 `sw_convert.py` + `opensw_vendor` 直接读取 `.SLDPRT` / `.SLDASM` 装配层级与已校验的 `DisplayLists` 全局位姿；
-2. 默认 `auto` 模式：优先用 **模式 A（`--mode=mesh`）** 直读 SW 内嵌显示网格，缺失显示网格的零件自动回退 **模式 B（`--mode=brep`）**，通过 OpenSW Parasolid→STEP + 内置 OCCT 三角化器 `f3d-step-tess` 生成几何；
+2. 默认 `auto` 模式：优先用 **模式 A（`--mode=mesh`）** 直读 SW 内嵌显示网格，缺失显示网格的零件自动回退 **模式 B（`--mode=brep`）**，通过 OpenSW Parasolid→STEP + 内置 OCCT 三角化器 `f3d-step-tess` 生成几何；Linux 开发版静态 OCCT 构建在模式 B 可保留完整导出的 OCCT BRep，可用 `./bin/swview --mode=brep 零件或装配路径` 打开，仅从标准本机 `swview-native` 缓存读取，显示网格、LocalBodies、部分转换、单体超 16 MiB 或总超 64 MiB 不带实体；装配中缺失实体时尽量保留显示网格，实体与原装配显示网格的局部包围盒任一边相差超过 1 mm 则回退显示网格，这是防止明显错件的启发式检查，不保证几何精度；默认 `auto` 仍优先快开；
 3. 提取可关联的原始体级颜色、透明度和材料元数据，以 **共享网格实例化** 导出带完整装配层级的 glTF，并缓存在 `~/.cache/swview-native/`。
 
 主文件、装配目录内 CAD 文件元数据、转换模式或外观开关变化后会生成新缓存；同键并发由文件锁保护，命中缓存直接秒开。
 
 大装配首次转换时会输出外观读取、网格解码和场景生成等阶段，各阶段分别计数。Linux 图形桌面安装了 Zenity 时，在转换超过一秒后的下一次更新显示进度窗口。缓存命中直接进入查看器。设置 `SWVIEW_PROGRESS=text` 仅输出文字，`SWVIEW_PROGRESS=0` 关闭阶段提示，转换警告和摘要仍会输出。
 
-注意：`.slddrw` 工程图不支持；模式 A 基于显示三角网格，如需强制 B-Rep 重建可传 `--mode=brep`。
+注意：`.slddrw` 工程图不支持；模式 A 基于显示三角网格，模式 B 保留的 SW BRep 结果不保证与原始 SolidWorks 一致，质量估算仍使用显示网格。Windows win6 测试包不含此 SW BRep 功能。
 
 ### 中文乱码的两个原因
 
@@ -169,6 +169,8 @@ f3d-clip 模型.step --scene-hierarchy --up=+Z \
 ## 6. 本轮验证与性能边界
 
 迁移后的构建已打开主体框架的 20.4 MB STEP、SW 实体单件及网格单件，并转换渲染了 6 个零件、51,562 三角面的装甲模块。EGA 装配的点击回放已验证树定位和高亮，详情见 [PROJECT_STATUS](PROJECT_STATUS.md)。
+
+Linux 开发版大装配交互降载默认关闭，可用 `F3D_CAD_LOD=1 ./bin/f3d-clip` 试用：全景旋转、平移或缩放期间暂略投影包围盒不足 8 像素的小件，松开后恢复，放大近看时不启用。
 
 首次转换、文件加载和旋转帧率是三个独立指标。本轮验证包含截图与交互回放，尚未记录可与 SolidWorks 严格对比的帧率。SW 缓存可以减少重复转换，glTF 加载可以复用已导出的显示三角面；具体收益需按同一模型测量。
 

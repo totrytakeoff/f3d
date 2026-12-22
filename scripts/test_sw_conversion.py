@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 import zlib
 
@@ -18,8 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ROOT / "payload/usr/share/f3d-clip"
 PAIR_STEP = ROOT / "testing/measurements/pair.step"
 TESS_CIRCLE_MAGIC = b"F3DOCCT\0"
+TESS_BREP_MAGIC = b"F3DBREP\0"
 sys.path.insert(0, str(HELPERS))
 
+import sw_convert
 from opensw_vendor.sldprt import builtin, dcl
 from opensw_vendor.sldprt.xt.binary import BinaryError, parse_nodes
 from opensw_vendor.sldprt.container import SECTION_MAGIC
@@ -89,22 +92,37 @@ def circle_extension(circle_bodies, *, magic=TESS_CIRCLE_MAGIC, version=1, body_
     return bytes(out)
 
 
+def brep_sidecar(payloads, *, magic=TESS_BREP_MAGIC, version=1, body_count=None):
+    out = bytearray(magic)
+    out += struct.pack(
+        "<II", version, len(payloads) if body_count is None else body_count)
+    for payload in payloads:
+        payload = bytes(payload)
+        out += struct.pack("<I", len(payload))
+        out += payload
+    return bytes(out)
+
+
 def export_step_gltf(step_path, target_gltf, tess_bin):
     """Run f3d-step-tess and export its bodies through the real GltfBuilder."""
     step_path = Path(step_path)
     target_gltf = Path(target_gltf)
     target_gltf.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="f3d_step_") as tmp:
-        out_bin = Path(tmp) / "mesh.bin"
+        tmp = Path(tmp)
+        out_bin = tmp / "mesh.bin"
+        manifest = tmp / "manifest.tsv"
+        manifest.write_text(f"{step_path}\t{out_bin}\n", encoding="utf-8")
         proc = subprocess.run(
-            [str(tess_bin), str(step_path), str(out_bin)],
+            [str(tess_bin), "--batch", str(manifest), "0.1", "0.5", "--brep"],
             capture_output=True, text=True, check=False, timeout=60)
         if proc.returncode != 0:
             raise RuntimeError(proc.stderr or f"f3d-step-tess exited {proc.returncode}")
-        bodies = read_tess_bin(out_bin)
+        bodies = read_tess_bin(out_bin, include_brep=True)
     builder = GltfBuilder()
     mesh_id = builder.add_mesh(
-        [(verts, indices, None, circles) for verts, indices, circles in bodies])
+        [(verts, indices, None, circles, brep)
+         for verts, indices, circles, brep in bodies])
     if mesh_id is None:
         raise RuntimeError(f"no geometry tessellated from {step_path}")
     root_id = builder.add_node(step_path.stem, mesh_id=mesh_id)
@@ -601,6 +619,472 @@ class ConversionTests(unittest.TestCase):
                 self.assertTrue(bodies and bodies[0][0] and bodies[0][1])
                 rows = [row for body in bodies if body[2] for row in body[2]]
                 self.assertEqual(rows, [])
+
+    def test_tess_brep_sidecar(self):
+        self.assertEqual(sw_convert._TESS_BREP_MAX_BODY_BYTES, 16 * 1024 * 1024)
+        self.assertEqual(sw_convert._TESS_BREP_MAX_TOTAL_BYTES, 64 * 1024 * 1024)
+        bodies_in = [
+            ([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], [0, 1, 2]),
+            ([2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0], [0, 1, 2]),
+        ]
+        rows0 = [[1.0, 2.0, 3.0, 6.0, 2.0, 3.0, 1.0, 7.0, 3.0]]
+        payloads = [b"DBRep_DrawableShape\r\nbody-A\x00", b"DBRep_DrawableShape\nbody-B\x00"]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            bin_path = tmp / "part.bin"
+            sidecar = tmp / "part.brep"
+            bin_path.write_bytes(tess_binary(bodies_in, circle_extension([rows0, []])))
+            sidecar.write_bytes(brep_sidecar(payloads))
+            plain = read_tess_bin(bin_path)
+            self.assertEqual(len(plain[0]), 3)
+            bodies = read_tess_bin(bin_path, include_brep=True)
+            self.assertEqual(len(bodies), 2)
+            self.assertEqual(len(bodies[0]), 4)
+            self.assertEqual(bodies[0][3], payloads[0])
+            self.assertEqual(bodies[1][3], payloads[1])
+            self.assertEqual(bodies[0][2], read_tess_bin(
+                bin_path, brep_path=sidecar)[0][2])
+            self.assertEqual(bodies[0][0], plain[0][0])
+            self.assertEqual(bodies[0][1], plain[0][1])
+
+            sidecar.write_bytes(brep_sidecar([b"", b"DBRep body-B"]))
+            bodies = read_tess_bin(bin_path, include_brep=True)
+            self.assertIsNone(bodies[0][3])
+            self.assertEqual(bodies[1][3], b"DBRep body-B")
+
+            valid = brep_sidecar(payloads)
+            cases = [
+                valid[:-1],
+                valid + b"x",
+                b"BADMAGIC" + valid[8:],
+                valid[:8] + struct.pack("<I", 2) + valid[12:],
+                valid[:12] + struct.pack("<I", 3) + valid[16:],
+                valid[:16] + struct.pack("<I", 0xFFFFFFFF) + valid[20:],
+                b"",
+            ]
+            for data in cases:
+                sidecar.write_bytes(data)
+                for body in read_tess_bin(bin_path, include_brep=True):
+                    self.assertEqual(len(body), 4)
+                    self.assertIsNone(body[3])
+                    self.assertTrue(body[0] and body[1])
+
+            with patch.object(sw_convert, "_TESS_BREP_MAX_BODY_BYTES", 8):
+                sidecar.write_bytes(brep_sidecar([b"12345678", b"123456789"]))
+                bodies = read_tess_bin(bin_path, include_brep=True)
+                self.assertEqual(bodies[0][3], b"12345678")
+                self.assertIsNone(bodies[1][3])
+
+    def test_brep_gltf_builder(self):
+        verts = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        indices = [0, 1, 2]
+        circles = [[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]]
+        body_a = b"DBRep_DrawableShape\nbody-A\x00"
+        body_b = b"DBRep_DrawableShape\nbody-B\x00"
+        builder = GltfBuilder()
+        mesh_id = builder.add_mesh([
+            (verts, indices, None, circles, body_a),
+            (verts, indices, None, None, body_a),
+            (verts, indices, None, circles, body_b),
+        ])
+        self.assertIsNotNone(mesh_id)
+        prims = builder.meshes[0]["primitives"]
+        self.assertEqual(len(prims), 3)
+        self.assertEqual(len(builder.views), 8)
+        view_a = prims[0]["extras"]["f3dOcctBrepV1"]
+        self.assertIsInstance(view_a, int)
+        self.assertEqual(prims[1]["extras"], {"f3dOcctBrepV1": view_a})
+        view_b = prims[2]["extras"]["f3dOcctBrepV1"]
+        self.assertIsInstance(view_b, int)
+        self.assertNotEqual(view_a, view_b)
+        self.assertEqual(prims[0]["extras"]["f3dOcctCirclesV1"], circles)
+        self.assertEqual(prims[2]["extras"]["f3dOcctCirclesV1"], circles)
+        for view_id, payload in ((view_a, body_a), (view_b, body_b)):
+            view = builder.views[view_id]
+            self.assertEqual(view["buffer"], 0)
+            self.assertNotIn("target", view)
+            self.assertEqual(view["byteOffset"] % 4, 0)
+            self.assertEqual(view["byteLength"], len(payload))
+            start = view["byteOffset"]
+            self.assertEqual(bytes(builder.blob[start:start + view["byteLength"]]), payload)
+        self.assertEqual(builder.blob.count(body_a), 1)
+        self.assertEqual(builder.blob.count(body_b), 1)
+        self.assertEqual(builder._brep_total, len(body_a) + len(body_b))
+        self.assertGreater(builder.views[view_b]["byteOffset"], builder.views[view_a]["byteOffset"])
+        self.assertEqual(builder.views[view_b]["byteOffset"] % 4, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "out.gltf"
+            root_id = builder.add_node("root", mesh_id=mesh_id)
+            builder.write(target, [root_id])
+            scene = json.loads(target.read_text(encoding="utf-8"))
+            bin_data = target.with_suffix(".bin").read_bytes()
+            json_prims = scene["meshes"][0]["primitives"]
+            for prim in json_prims:
+                self.assertIsInstance(prim["extras"]["f3dOcctBrepV1"], int)
+            view = scene["bufferViews"][view_a]
+            self.assertNotIn("target", view)
+            self.assertEqual(
+                bin_data[view["byteOffset"]:view["byteOffset"] + view["byteLength"]], body_a)
+
+        with patch.object(sw_convert, "_TESS_BREP_MAX_BODY_BYTES", 8), \
+                patch.object(sw_convert, "_TESS_BREP_MAX_TOTAL_BYTES", 12):
+            limited = GltfBuilder()
+            limited.add_mesh([
+                (verts, indices, None, circles, b"123456789"),
+                (verts, indices, None, None, b"12345678"),
+                (verts, indices, None, None, b"12345678"),
+                (verts, indices, None, None, b"12345"),
+                (verts, indices, None, None, b"1234"),
+                (verts, indices, None, None, b""),
+            ])
+            lim_prims = limited.meshes[0]["primitives"]
+            self.assertEqual(lim_prims[0]["extras"], {"f3dOcctCirclesV1": circles})
+            first_view = lim_prims[1]["extras"]["f3dOcctBrepV1"]
+            self.assertEqual(lim_prims[2]["extras"], {"f3dOcctBrepV1": first_view})
+            self.assertNotIn("extras", lim_prims[3])
+            second_view = lim_prims[4]["extras"]["f3dOcctBrepV1"]
+            self.assertNotEqual(first_view, second_view)
+            self.assertNotIn("extras", lim_prims[5])
+            self.assertEqual(limited._brep_total, 12)
+            self.assertEqual(len(limited._brep_views), 2)
+
+    def test_brep_pipeline_policy_and_propagation(self):
+        verts = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        indices = [0, 1, 2]
+        circle_row = [1.0, 2.0, 3.0, 6.0, 2.0, 3.0, 1.0, 7.0, 3.0]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tess_bin = tmp / "f3d-step-tess"
+            tess_bin.write_bytes(b"dummy")
+
+            def fake_load_model(path, configuration=None):
+                stem = Path(path).stem
+                if stem == "fail":
+                    raise ValueError("broken part")
+                report = SimpleNamespace(
+                    skipped_bodies=1 if stem == "partial" else 0,
+                    refusals=(lambda: "surfaces: bad") if stem == "refusal" else (lambda: ""),
+                )
+                return SimpleNamespace(
+                    from_local_body=stem == "local", tag=stem, report=report)
+
+            def fake_write_step(model, path, *, name="part"):
+                Path(path).write_text(model.tag, encoding="utf-8")
+                return model.report
+
+            def fake_run(cmd, **kwargs):
+                manifest = Path(cmd[2])
+                for line in manifest.read_text(encoding="utf-8").splitlines():
+                    step_path, out_path = line.split("\t")
+                    stem = Path(step_path).read_text(encoding="utf-8").strip()
+                    out_path = Path(out_path)
+                    out_path.write_bytes(tess_binary(
+                        [(verts, indices)], circle_extension([[circle_row]])))
+                    if stem != "nosidecar":
+                        out_path.with_suffix(".brep").write_bytes(
+                            brep_sidecar([f"DBRep {stem}".encode("ascii")]))
+                return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+            requests = [
+                ("complete", tmp / "complete.SLDPRT", ""),
+                ("local", tmp / "local.SLDPRT", ""),
+                ("partial", tmp / "partial.SLDPRT", ""),
+                ("refusal", tmp / "refusal.SLDPRT", ""),
+                ("nosidecar", tmp / "nosidecar.SLDPRT", ""),
+                ("fail", tmp / "fail.SLDPRT", ""),
+            ]
+            with patch.object(sw_convert, "load_model", side_effect=fake_load_model), \
+                    patch.object(sw_convert, "write_step", side_effect=fake_write_step), \
+                    patch.object(sw_convert.subprocess, "run", side_effect=fake_run), \
+                    redirect_stderr(io.StringIO()):
+                results = sw_convert.tessellate_parts_brep(requests, tess_bin)
+            self.assertEqual(
+                set(results), {"complete", "local", "partial", "refusal", "nosidecar"})
+            expected_circles = [[1.0, 3.0, -2.0, 6.0, 3.0, -2.0, 1.0, 3.0, -7.0]]
+            expected_verts = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0]
+            complete = results["complete"][0]
+            self.assertEqual(len(complete), 4)
+            self.assertEqual(complete[0], expected_verts)
+            self.assertEqual(complete[1], [0, 1, 2])
+            self.assertEqual(complete[2], expected_circles)
+            self.assertEqual(complete[3], b"DBRep complete")
+            for key in ("local", "partial", "refusal"):
+                body = results[key][0]
+                self.assertEqual(len(body), 3, key)
+                self.assertEqual(body[0], expected_verts, key)
+                self.assertEqual(body[1], [0, 1, 2], key)
+                self.assertEqual(body[2], expected_circles, key)
+            body = results["nosidecar"][0]
+            self.assertEqual(len(body), 4)
+            self.assertEqual(body[0], expected_verts)
+            self.assertEqual(body[1], [0, 1, 2])
+            self.assertEqual(body[2], expected_circles)
+            self.assertIsNone(body[3])
+
+            body_with_brep = [(verts, indices, [circle_row], b"DBRep part")]
+            source = tmp / "part.SLDPRT"
+            source.write_bytes(b"")
+            target = tmp / "part.gltf"
+            with patch.object(sw_convert, "tessellate_parts_brep",
+                              return_value={"main": body_with_brep}), \
+                    redirect_stderr(io.StringIO()):
+                sw_convert.convert_part(
+                    source, target, mode="brep", use_appearance=False, tess_bin="dummy")
+            scene = json.loads(target.read_text(encoding="utf-8"))
+            prim = scene["meshes"][0]["primitives"][0]
+            self.assertIsInstance(prim["extras"]["f3dOcctBrepV1"], int)
+            self.assertEqual(prim["extras"]["f3dOcctCirclesV1"], [circle_row])
+            view = scene["bufferViews"][prim["extras"]["f3dOcctBrepV1"]]
+            self.assertNotIn("target", view)
+            bin_data = target.with_suffix(".bin").read_bytes()
+            self.assertEqual(
+                bin_data[view["byteOffset"]:view["byteOffset"] + view["byteLength"]],
+                b"DBRep part")
+
+            display_target = tmp / "display.gltf"
+            with patch.object(sw_convert, "part_display_mesh",
+                              return_value=(verts, indices)), \
+                    patch.object(sw_convert, "tessellate_parts_brep",
+                                 side_effect=AssertionError("display mesh must not use B-Rep")), \
+                    redirect_stderr(io.StringIO()):
+                sw_convert.convert_part(
+                    source, display_target, mode="auto", use_appearance=False, tess_bin="")
+            display_scene = json.loads(display_target.read_text(encoding="utf-8"))
+            display_prim = display_scene["meshes"][0]["primitives"][0]
+            self.assertNotIn("extras", display_prim)
+            self.assertEqual(len(display_scene["bufferViews"]), 2)
+
+            node = SimpleNamespace(
+                name="Leaf", children=[], cache_source=None, cache_occurrence=None,
+                part_key=("part.sldprt",), configuration="")
+            assembly_target = tmp / "assembly.gltf"
+            with patch.object(sw_convert, "read_occurrences", return_value=[node]), \
+                    patch.object(sw_convert, "resolve_global_poses",
+                                 return_value={"Leaf": sw_convert.MAT_IDENTITY}), \
+                    patch.object(sw_convert, "named_leaves",
+                                 return_value=[("Leaf", (node, None))]), \
+                    patch.object(sw_convert, "index_part_files",
+                                 return_value={"part.sldprt": [source]}), \
+                    patch.object(sw_convert, "part_display_mesh",
+                                 return_value=None), \
+                    patch.object(sw_convert, "tessellate_parts_brep",
+                                 return_value={node.part_key: body_with_brep}), \
+                    patch.object(sw_convert, "emit_assembly_bom",
+                                 return_value=None), \
+                    redirect_stderr(io.StringIO()):
+                sw_convert._convert_assembly(
+                    source, assembly_target, "brep", False, "dummy",
+                    lambda *args, **kwargs: None)
+            assembly_scene = json.loads(assembly_target.read_text(encoding="utf-8"))
+            assembly_prim = assembly_scene["meshes"][0]["primitives"][0]
+            self.assertIsInstance(assembly_prim["extras"]["f3dOcctBrepV1"], int)
+            self.assertEqual(assembly_prim["extras"]["f3dOcctCirclesV1"], [circle_row])
+            assembly_view = assembly_scene["bufferViews"][
+                assembly_prim["extras"]["f3dOcctBrepV1"]]
+            self.assertNotIn("target", assembly_view)
+            assembly_bin = assembly_target.with_suffix(".bin").read_bytes()
+            self.assertEqual(
+                assembly_bin[assembly_view["byteOffset"]:
+                             assembly_view["byteOffset"] + assembly_view["byteLength"]],
+                b"DBRep part")
+
+            solid_key = ("solid.sldprt", "")
+            display_key = ("display.sldprt", "")
+            solid_node = SimpleNamespace(
+                name="Solid", children=[], cache_source=None, cache_occurrence=None,
+                part_key=solid_key, configuration="")
+            display_node = SimpleNamespace(
+                name="Display", children=[], cache_source=None, cache_occurrence=None,
+                part_key=display_key, configuration="")
+            solid_pose = (
+                (1.0, 0.0, 0.0, 10.0),
+                (0.0, 1.0, 0.0, -20.0),
+                (0.0, 0.0, 1.0, 30.0),
+                (0.0, 0.0, 0.0, 1.0),
+            )
+            display_pose = (
+                (0.0, -1.0, 0.0, 5.0),
+                (1.0, 0.0, 0.0, 0.0),
+                (0.0, 0.0, 1.0, -7.0),
+                (0.0, 0.0, 0.0, 1.0),
+            )
+            fallback_target = tmp / "assembly-fallback.gltf"
+            with patch.object(sw_convert, "read_occurrences",
+                              return_value=[solid_node, display_node]), \
+                    patch.object(sw_convert, "resolve_global_poses",
+                                 return_value={"Solid": solid_pose,
+                                               "Display": display_pose}), \
+                    patch.object(sw_convert, "named_leaves",
+                                 return_value=[("Solid", (solid_node, None)),
+                                               ("Display", (display_node, None))]), \
+                    patch.object(sw_convert, "index_part_files",
+                                 return_value={"solid.sldprt": [source],
+                                               "display.sldprt": [source]}), \
+                    patch.object(sw_convert, "part_display_mesh",
+                                 return_value=None), \
+                    patch.object(sw_convert, "tessellate_parts_brep",
+                                 return_value={solid_key: body_with_brep}), \
+                    patch.object(sw_convert, "extract_container_meshes",
+                                 return_value=({"Display": 0}, [(verts, indices)])), \
+                    patch.object(sw_convert, "emit_assembly_bom",
+                                 return_value=None), \
+                    redirect_stderr(io.StringIO()):
+                sw_convert._convert_assembly(
+                    source, fallback_target, "brep", False, "dummy",
+                    lambda *args, **kwargs: None)
+            fallback_scene = json.loads(fallback_target.read_text(encoding="utf-8"))
+            instance_nodes = {
+                item["name"]: item
+                for item in fallback_scene["nodes"] if "mesh" in item
+            }
+            self.assertEqual(set(instance_nodes), {"Solid", "Display"})
+            solid_instance = instance_nodes["Solid"]
+            display_instance = instance_nodes["Display"]
+            self.assertEqual(solid_instance["matrix"],
+                             sw_convert.mat_to_gltf_col_major(solid_pose))
+            self.assertEqual(display_instance["matrix"],
+                             sw_convert.mat_to_gltf_col_major(display_pose))
+            solid_prim = fallback_scene[
+                "meshes"][solid_instance["mesh"]]["primitives"][0]
+            self.assertIsInstance(solid_prim["extras"]["f3dOcctBrepV1"], int)
+            display_prim = fallback_scene[
+                "meshes"][display_instance["mesh"]]["primitives"][0]
+            self.assertNotIn("f3dOcctBrepV1", display_prim.get("extras", {}))
+
+            misaligned_node = SimpleNamespace(
+                name="Misaligned", children=[], cache_source=None,
+                cache_occurrence=None, part_key=("misaligned.sldprt", ""),
+                configuration="")
+            aligned_node = SimpleNamespace(
+                name="Aligned", children=[], cache_source=None,
+                cache_occurrence=None, part_key=("aligned.sldprt", ""),
+                configuration="")
+            offset_verts = [
+                verts[0] + 5.0, verts[1], verts[2],
+                verts[3] + 5.0, verts[4], verts[5],
+                verts[6] + 5.0, verts[7], verts[8],
+            ]
+            mismatch_target = tmp / "assembly-mismatch.gltf"
+            mismatch_stderr = io.StringIO()
+            with patch.object(sw_convert, "read_occurrences",
+                              return_value=[misaligned_node, aligned_node]), \
+                    patch.object(sw_convert, "resolve_global_poses",
+                                 return_value={
+                                     "Misaligned": sw_convert.MAT_IDENTITY,
+                                     "Aligned": sw_convert.MAT_IDENTITY}), \
+                    patch.object(sw_convert, "named_leaves",
+                                 return_value=[
+                                     ("Misaligned", (misaligned_node, None)),
+                                     ("Aligned", (aligned_node, None))]), \
+                    patch.object(sw_convert, "index_part_files",
+                                 return_value={
+                                     "misaligned.sldprt": [source],
+                                     "aligned.sldprt": [source]}), \
+                    patch.object(sw_convert, "part_display_mesh",
+                                 return_value=(verts, indices)), \
+                    patch.object(sw_convert, "tessellate_parts_brep",
+                                 return_value={
+                                     misaligned_node.part_key: [
+                                         (offset_verts, indices, [circle_row], b"DBRep offset")],
+                                     aligned_node.part_key: body_with_brep}), \
+                    patch.object(sw_convert, "emit_assembly_bom",
+                                 return_value=None), \
+                    redirect_stderr(mismatch_stderr):
+                sw_convert._convert_assembly(
+                    source, mismatch_target, "brep", False, "dummy",
+                    lambda *args, **kwargs: None)
+            mismatch_scene = json.loads(mismatch_target.read_text(encoding="utf-8"))
+            mismatch_nodes = {
+                item["name"]: item
+                for item in mismatch_scene["nodes"] if "mesh" in item
+            }
+            self.assertEqual(set(mismatch_nodes), {"Misaligned", "Aligned"})
+            misaligned_prim = mismatch_scene[
+                "meshes"][mismatch_nodes["Misaligned"]["mesh"]]["primitives"][0]
+            aligned_prim = mismatch_scene[
+                "meshes"][mismatch_nodes["Aligned"]["mesh"]]["primitives"][0]
+            self.assertNotIn("f3dOcctBrepV1", misaligned_prim.get("extras", {}))
+            self.assertIsInstance(aligned_prim["extras"]["f3dOcctBrepV1"], int)
+            self.assertIn("偏差超过 1.0mm", mismatch_stderr.getvalue())
+            self.assertIn("1 个实例", mismatch_stderr.getvalue())
+
+    def test_tess_brep_binary(self):
+        tess_bin = find_tess_binary()
+        if tess_bin is None:
+            self.skipTest("f3d-step-tess build unavailable")
+        if not PAIR_STEP.is_file():
+            self.skipTest("pair.step fixture unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out_bin = tmp / "pair.bin"
+            proc = subprocess.run(
+                [str(tess_bin), str(PAIR_STEP), str(out_bin)],
+                capture_output=True, text=True, check=False, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(out_bin.with_suffix(".brep").exists())
+            for body in read_tess_bin(out_bin, include_brep=True):
+                self.assertTrue(body[0] and body[1] and body[2])
+                self.assertIsNone(body[3])
+
+            manifest = tmp / "manifest.tsv"
+            batch_bin = tmp / "batch.bin"
+            manifest.write_text(f"{PAIR_STEP}\t{batch_bin}\n", encoding="utf-8")
+            proc = subprocess.run(
+                [str(tess_bin), "--batch", str(manifest)],
+                capture_output=True, text=True, check=False, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(batch_bin.with_suffix(".brep").exists())
+
+            proc = subprocess.run(
+                [str(tess_bin), "--batch", str(manifest), "0.1", "0.5", "--brep"],
+                capture_output=True, text=True, check=False, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            sidecar = batch_bin.with_suffix(".brep")
+            self.assertTrue(sidecar.is_file())
+            raw = sidecar.read_bytes()
+            self.assertEqual(raw[:8], TESS_BREP_MAGIC)
+            version, count = struct.unpack_from("<II", raw, 8)
+            self.assertEqual((version, count), (1, 2))
+            payloads = []
+            offset = 16
+            for _ in range(count):
+                (size,) = struct.unpack_from("<I", raw, offset)
+                offset += 4
+                payloads.append(raw[offset:offset + size])
+                offset += size
+            self.assertEqual(offset, len(raw))
+            for payload in payloads:
+                self.assertIn(b"CASCADE Topology", payload[:100])
+            batch_bodies = read_tess_bin(batch_bin, include_brep=True)
+            self.assertEqual(len(batch_bodies), 2)
+            for body, payload in zip(batch_bodies, payloads):
+                self.assertTrue(body[0] and body[1] and body[2])
+                self.assertEqual(body[3], payload)
+
+            existing = b"pre-existing sidecar"
+            sidecar.write_bytes(existing)
+            proc = subprocess.run(
+                [str(tess_bin), "--batch", str(manifest), "0.1", "0.5", "--brep"],
+                capture_output=True, text=True, check=False, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(sidecar.read_bytes(), existing)
+
+            target = tmp / "pair.gltf"
+            scene = export_step_gltf(PAIR_STEP, target, tess_bin)
+            bin_data = target.with_suffix(".bin").read_bytes()
+            prims = scene["meshes"][0]["primitives"]
+            self.assertEqual(len(prims), 2)
+            for prim, payload in zip(prims, payloads):
+                self.assertIn("f3dOcctCirclesV1", prim["extras"])
+                view_id = prim["extras"]["f3dOcctBrepV1"]
+                self.assertIsInstance(view_id, int)
+                view = scene["bufferViews"][view_id]
+                self.assertNotIn("target", view)
+                self.assertEqual(view["byteOffset"] % 4, 0)
+                self.assertEqual(
+                    bin_data[view["byteOffset"]:view["byteOffset"] + view["byteLength"]],
+                    payload)
 
     def test_local_samples(self):
         fixtures = ROOT / "validation/ubuntu-packages"

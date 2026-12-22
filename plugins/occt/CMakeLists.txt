@@ -150,6 +150,12 @@ f3d_plugin_build(
   FREEDESKTOP
 )
 
+# Enable SW glTF OCCT BRep consumption only when the static OCCT plugin is
+# available in the same binary, using the actual public vtkext target.
+if(F3D_PLUGIN_IS_STATIC AND TARGET vtkext)
+  target_compile_definitions(vtkext PRIVATE F3D_MODULE_OCCT_SW_BREP)
+endif()
+
 add_executable(f3d-step-tess "${CMAKE_CURRENT_SOURCE_DIR}/f3d_step_tess.cxx")
 set_target_properties(f3d-step-tess PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_include_directories(f3d-step-tess PRIVATE "${OpenCASCADE_INCLUDE_DIR}")

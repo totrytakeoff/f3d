@@ -1059,6 +1059,49 @@ def extract_container_meshes(container_source, wanted_paths, progress=None):
 _TESS_CIRCLE_MAGIC = b"F3DOCCT\0"
 _TESS_CIRCLE_VERSION = 1
 _TESS_CIRCLE_BYTES = 9 * 8
+_TESS_BREP_MAGIC = b"F3DBREP\0"
+_TESS_BREP_VERSION = 1
+_TESS_BREP_SUFFIX = ".brep"
+_TESS_BREP_MAX_BODY_BYTES = 16 * 1024 * 1024
+_TESS_BREP_MAX_TOTAL_BYTES = 64 * 1024 * 1024
+
+
+def _tess_brep_path(bin_path):
+    return Path(bin_path).with_suffix(_TESS_BREP_SUFFIX)
+
+
+def _read_tess_breps(brep_path, num_bodies):
+    """Parse the sidecar ASCII BREP stream produced beside f3d-step-tess output.
+
+    Returns one entry per body: raw BREP bytes in original OCCT Z-up mm, or None
+    when the sidecar is missing/corrupt, a body failed to serialize, or the body
+    exceeds the per-body limit.
+    """
+    result = [None] * num_bodies
+    try:
+        raw = Path(brep_path).read_bytes()
+    except OSError:
+        return result
+    if len(raw) < 16 or raw[:8] != _TESS_BREP_MAGIC:
+        return result
+    version, body_count = struct.unpack_from("<II", raw, 8)
+    if version != _TESS_BREP_VERSION or body_count != num_bodies:
+        return result
+    offset = 16
+    for index in range(num_bodies):
+        if offset + 4 > len(raw):
+            return [None] * num_bodies
+        (size,) = struct.unpack_from("<I", raw, offset)
+        offset += 4
+        if size > len(raw) - offset:
+            return [None] * num_bodies
+        data = raw[offset:offset + size]
+        offset += size
+        if data and len(data) <= _TESS_BREP_MAX_BODY_BYTES:
+            result[index] = data
+    if offset != len(raw):
+        return [None] * num_bodies
+    return result
 
 
 def _read_tess_circles(raw, offset, num_bodies):
@@ -1095,12 +1138,17 @@ def _read_tess_circles(raw, offset, num_bodies):
     return result
 
 
-def read_tess_bin(bin_path):
-    """Read binary output of f3d-step-tess -> list of (verts_gltf_flat, indices, circles).
+def read_tess_bin(bin_path, brep_path=None, *, include_brep=False):
+    """Read binary output of f3d-step-tess -> list of per-body tuples.
 
+    Without brep_path/include_brep each item is (verts_gltf_flat, indices, circles).
+    With BREP requested each item additionally carries raw OCCT Z-up mm ASCII BREP
+    bytes (or None): (verts_gltf_flat, indices, circles, brep_or_None).
     circles is a list of 9-double rows (centre, two radius endpoints) in glTF Y-up mm,
     or None when the body has no valid circle metadata.
     """
+    if include_brep and brep_path is None:
+        brep_path = _tess_brep_path(bin_path)
     raw = Path(bin_path).read_bytes()
     if len(raw) < 4:
         return []
@@ -1132,13 +1180,19 @@ def read_tess_bin(bin_path):
     except Exception:
         # Corrupt optional metadata must never invalidate the mesh.
         circles_by_body = None
+    breps_by_body = None
+    if brep_path is not None:
+        breps_by_body = _read_tess_breps(brep_path, num_bodies)
     bodies = []
     for index, (verts, indices) in enumerate(parsed):
         if indices:
             circles = None
             if circles_by_body is not None:
                 circles = circles_by_body[index] or None
-            bodies.append((verts, indices, circles))
+            if breps_by_body is None:
+                bodies.append((verts, indices, circles))
+            else:
+                bodies.append((verts, indices, circles, breps_by_body[index]))
     return bodies
 
 
@@ -1146,7 +1200,10 @@ def tessellate_parts_brep(part_requests, tess_bin, lin_defl=0.1, ang_defl=0.5, p
     """Convert SolidWorks parts via pure-Python OpenSW->STEP + OCCT f3d-step-tess.
 
     part_requests: list of (key, Path, configuration)
-    Returns dict: key -> list of (verts_gltf_flat, indices, circles_or_None) per body.
+    Returns dict: key -> list of per-body tuples
+    (verts_gltf_flat, indices, circles_or_None, brep_bytes_or_None).
+    BREP bytes are attached only for complete conversions: LocalBodies snapshots,
+    partial STEP exports and failed conversions leave the BREP slot None.
     """
     if not part_requests:
         return {}
@@ -1165,18 +1222,20 @@ def tessellate_parts_brep(part_requests, tess_bin, lin_defl=0.1, ang_defl=0.5, p
             out_bin = tmp / f"p{idx}.bin"
             try:
                 model = load_model(part_path, configuration=config or None)
-                if getattr(model, "from_local_body", False):
+                is_local_body = bool(getattr(model, "from_local_body", False))
+                if is_local_body:
                     sys.stderr.write(
                         f"sw_convert：{part_path.name} 使用 LocalBodies 特征快照，"
                         "请对照原始 CAD 确认最终几何。\n")
                 report = write_step(model, step_path)
-                if report.skipped_bodies or report.refusals():
+                partial_export = bool(report.skipped_bodies or report.refusals())
+                if partial_export:
                     sys.stderr.write(f"sw_convert：{part_path.name} STEP 导出警告：{report}\n")
             except Exception as err:
                 sys.stderr.write(f"sw_convert：B-Rep 解析跳过 {part_path.name}：{err}\n")
                 continue
             manifest_lines.append(f"{step_path}\t{out_bin}")
-            jobs.append((key, out_bin))
+            jobs.append((key, out_bin, not is_local_body and not partial_export))
 
         if not jobs:
             return results
@@ -1187,15 +1246,19 @@ def tessellate_parts_brep(part_requests, tess_bin, lin_defl=0.1, ang_defl=0.5, p
         manifest = tmp / "manifest.tsv"
         manifest.write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
         proc = subprocess.run(
-            [str(tess_bin), "--batch", str(manifest), str(lin_defl), str(ang_defl)],
+            [str(tess_bin), "--batch", str(manifest), str(lin_defl), str(ang_defl), "--brep"],
             capture_output=True, text=True, check=False,
         )
         if proc.stderr.strip():
             sys.stderr.write(proc.stderr)
 
-        for key, out_bin in jobs:
+        for key, out_bin, allow_brep in jobs:
             if out_bin.is_file():
-                bodies = read_tess_bin(out_bin)
+                if allow_brep:
+                    brep_path = _tess_brep_path(out_bin)
+                    bodies = read_tess_bin(out_bin, brep_path=brep_path)
+                else:
+                    bodies = read_tess_bin(out_bin)
                 if bodies:
                     results[key] = bodies
     return results
@@ -1215,6 +1278,8 @@ class GltfBuilder:
         self.material_index = {}
         self.nodes = []
         self.total_triangles = 0
+        self._brep_views = {}
+        self._brep_total = 0
 
     def _pad4(self):
         rem = len(self.blob) & 3
@@ -1228,6 +1293,26 @@ class GltfBuilder:
         else:
             self.blob.extend(struct.pack(f"<{len(values)}{kind}", *values))
 
+    def _add_brep_view(self, data):
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            return None
+        if not data or len(data) > _TESS_BREP_MAX_BODY_BYTES:
+            return None
+        raw = bytes(data)
+        existing = self._brep_views.get(raw)
+        if existing is not None:
+            return existing
+        if self._brep_total + len(raw) > _TESS_BREP_MAX_TOTAL_BYTES:
+            return None
+        self._pad4()
+        offset = len(self.blob)
+        self.blob.extend(raw)
+        view = len(self.views)
+        self.views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(raw)})
+        self._brep_views[raw] = view
+        self._brep_total += len(raw)
+        return view
+
     def _material_id(self, material):
         if material is None:
             return None
@@ -1238,11 +1323,12 @@ class GltfBuilder:
         return self.material_index[key]
 
     def add_mesh(self, primitives):
-        """primitives: list of (verts_flat, indices, material_dict_or_None[, circles]) -> mesh index."""
+        """primitives: list of (verts_flat, indices, material_dict_or_None[, circles[, brep]]) -> mesh index."""
         gltf_prims = []
         for primitive in primitives:
             verts, indices, material = primitive[0], primitive[1], primitive[2]
             circles = primitive[3] if len(primitive) > 3 else None
+            brep = primitive[4] if len(primitive) > 4 else None
             if not verts or not indices:
                 continue
             n_verts = len(verts) // 3
@@ -1277,6 +1363,7 @@ class GltfBuilder:
             })
 
             prim = {"attributes": {"POSITION": v_acc}, "indices": i_acc}
+            extras = {}
             if circles:
                 rows = []
                 for row in circles:
@@ -1286,7 +1373,12 @@ class GltfBuilder:
                     if all(math.isfinite(value) for value in values):
                         rows.append(values)
                 if rows:
-                    prim["extras"] = {"f3dOcctCirclesV1": rows}
+                    extras["f3dOcctCirclesV1"] = rows
+            brep_view = self._add_brep_view(brep)
+            if brep_view is not None:
+                extras["f3dOcctBrepV1"] = brep_view
+            if extras:
+                prim["extras"] = extras
             mat_id = self._material_id(material)
             if mat_id is not None:
                 prim["material"] = mat_id
@@ -1371,10 +1463,11 @@ def convert_part(source, target, *, mode, use_appearance, tess_bin):
     for idx, body in enumerate(bodies):
         verts, indices = body[0], body[1]
         circles = body[2] if len(body) > 2 else None
+        brep = body[3] if len(body) > 3 else None
         mat = None
         if catalog is not None and record is not None:
             mat = catalog.for_piece(record, idx if used_mode == "brep" else None, len(bodies))
-        prims.append((verts, indices, mat, circles))
+        prims.append((verts, indices, mat, circles, brep))
     mesh_id = builder.add_mesh(prims)
     root_id = builder.add_node(source.stem, mesh_id=mesh_id)
     builder.write(target, [root_id])
@@ -1422,16 +1515,29 @@ def _convert_assembly(source, target, mode, use_appearance, tess_bin, progress):
     shared_geometries = {}   # shared_key -> (list_of_(verts, indices), is_brep_ordered)
     missing_leaves = []
 
-    if mode in ("auto", "mesh"):
+    def extract_mesh_leaves(candidates, *, prefetch_root):
         # 1) Root container FaceTessellations / DisplayLists
-        root_wanted = [path for path, (node, _) in leaf_list if node.cache_source is None]
-        if catalog is not None:
+        root_wanted = [
+            path for path, node in candidates
+            if node.cache_source is None and path not in leaf_mesh_key
+        ]
+        if prefetch_root and catalog is not None:
             # Start appearance workers before decoding the root display mesh and
             # collect their results in task order once the mesh is extracted.
             with catalog.prefetch(progress):
+                root_map, root_meshes = (
+                    extract_container_meshes(source, root_wanted, progress)
+                    if root_wanted else ({}, {})
+                )
+        elif root_wanted:
+            try:
                 root_map, root_meshes = extract_container_meshes(source, root_wanted, progress)
+            except (ContainerError, ValueError, OSError, ElementTree.ParseError, struct.error) as exc:
+                import sys
+                print(f"警告: 读取根容器网格失败 {source}: {exc}", file=sys.stderr)
+                root_map, root_meshes = {}, {}
         else:
-            root_map, root_meshes = extract_container_meshes(source, root_wanted, progress)
+            root_map, root_meshes = {}, {}
         for path, mid in root_map.items():
             key = ("root_mesh", mid)
             shared_geometries[key] = ([root_meshes[mid]], False)
@@ -1439,24 +1545,28 @@ def _convert_assembly(source, target, mode, use_appearance, tess_bin, progress):
 
         # 2) Cached subassembly containers
         by_cache_src = defaultdict(list)
-        for path, (node, _) in leaf_list:
+        for path, node in candidates:
             if node.cache_source is not None and path not in leaf_mesh_key:
                 by_cache_src[node.cache_source].append((path, node.cache_occurrence))
         for index, (cache_src, items) in enumerate(by_cache_src.items()):
             progress("读取子装配网格", index, len(by_cache_src))
-            c_map, c_meshes = extract_container_meshes(cache_src, [occ for _, occ in items])
+            try:
+                c_map, c_meshes = extract_container_meshes(cache_src, [occ for _, occ in items])
+            except (ContainerError, ValueError, OSError, ElementTree.ParseError, struct.error) as exc:
+                import sys
+                print(f"警告: 读取子装配网格失败 {cache_src}: {exc}", file=sys.stderr)
+                c_map, c_meshes = {}, {}
             for path, occ in items:
                 if occ in c_map:
                     mid = c_map[occ]
                     key = ("cache_mesh", str(cache_src), mid)
                     shared_geometries[key] = ([c_meshes[mid]], False)
                     leaf_mesh_key[path] = key
-
         if by_cache_src:
             progress("读取子装配网格", len(by_cache_src), len(by_cache_src))
 
         # 3) Referenced .SLDPRT DisplayLists for remaining leaves
-        unresolved = [(path, node) for path, (node, _) in leaf_list if path not in leaf_mesh_key]
+        unresolved = [(path, node) for path, node in candidates if path not in leaf_mesh_key]
         part_mesh_cache = {}
         for index, (path, node) in enumerate(unresolved):
             progress("读取引用零件", index, len(unresolved))
@@ -1467,7 +1577,9 @@ def _convert_assembly(source, target, mode, use_appearance, tess_bin, progress):
                 if len(cands) == 1:
                     try:
                         mesh = part_display_mesh(cands[0], node.configuration)
-                    except (ContainerError, ValueError, OSError, ElementTree.ParseError):
+                    except (ContainerError, ValueError, OSError, ElementTree.ParseError, struct.error) as exc:
+                        import sys
+                        print(f"警告: 读取引用零件失败 {cands[0]}: {exc}", file=sys.stderr)
                         mesh = None
                 part_mesh_cache[pkey] = mesh
             mesh = part_mesh_cache[pkey]
@@ -1475,17 +1587,29 @@ def _convert_assembly(source, target, mode, use_appearance, tess_bin, progress):
                 key = ("part_mesh", pkey)
                 shared_geometries[key] = ([mesh], False)
                 leaf_mesh_key[path] = key
-            else:
-                missing_leaves.append((path, node))
         if unresolved:
             progress("读取引用零件", len(unresolved), len(unresolved))
+
+    if mode in ("auto", "mesh"):
+        extract_mesh_leaves(
+            [(path, node) for path, (node, _) in leaf_list],
+            prefetch_root=True,
+        )
+        missing_leaves = [
+            (path, node) for path, (node, _) in leaf_list
+            if path not in leaf_mesh_key
+        ]
     else:
         if catalog is not None:
             catalog.prefetch_all(progress)
+        extract_mesh_leaves(
+            [(path, node) for path, (node, _) in leaf_list],
+            prefetch_root=False,
+        )
         missing_leaves = [(path, node) for path, (node, _) in leaf_list]
 
     # Mode B (or Mode A fallback for parts lacking display meshes)
-    brep_count = 0
+    mismatch_count = 0
     if missing_leaves and mode in ("auto", "brep"):
         unique_brep = {}
         for _, node in missing_leaves:
@@ -1499,13 +1623,74 @@ def _convert_assembly(source, target, mode, use_appearance, tess_bin, progress):
                 f"sw_convert：正在用 OCCT 对 {len(unique_brep)} 个零件执行 B-Rep 三角化…\n"
             )
             brep_results = tessellate_parts_brep(list(unique_brep.values()), tess_bin, progress=progress)
+            bounds_cache = {}
+
+            def bounds_for(key, bodies):
+                if key not in bounds_cache:
+                    import math
+                    lo = [math.inf, math.inf, math.inf]
+                    hi = [-math.inf, -math.inf, -math.inf]
+                    valid = True
+                    for body in bodies:
+                        verts = body[0]
+                        if len(verts) % 3:
+                            valid = False
+                            break
+                        for i in range(0, len(verts), 3):
+                            for axis in range(3):
+                                value = verts[i + axis]
+                                if not isinstance(value, (int, float)) or not math.isfinite(value):
+                                    valid = False
+                                    break
+                                if value < lo[axis]:
+                                    lo[axis] = value
+                                if value > hi[axis]:
+                                    hi[axis] = value
+                            if not valid:
+                                break
+                        if not valid:
+                            break
+                    bounds_cache[key] = (
+                        tuple(lo) + tuple(hi)
+                        if valid and lo[0] != math.inf else None
+                    )
+                return bounds_cache[key]
+
             for path, node in missing_leaves:
                 bodies = brep_results.get(node.part_key)
                 if bodies:
-                    key = ("brep", node.part_key)
-                    shared_geometries[key] = (bodies, True)
-                    leaf_mesh_key[path] = key
-                    brep_count += 1
+                    brep_key = ("brep", node.part_key)
+                    display_key = leaf_mesh_key.get(path)
+                    if mode == "brep" and display_key is not None:
+                        display_bounds = bounds_for(
+                            display_key, shared_geometries[display_key][0])
+                        brep_bounds = bounds_for(brep_key, bodies)
+                        if (display_bounds is None or brep_bounds is None or
+                                any(abs(a - b) > 1.0
+                                    for a, b in zip(display_bounds, brep_bounds))):
+                            mismatch_count += 1
+                            continue
+                    shared_geometries[brep_key] = (bodies, True)
+                    leaf_mesh_key[path] = brep_key
+
+    brep_count = sum(
+        1 for path, _ in leaf_list
+        if path in leaf_mesh_key and shared_geometries[leaf_mesh_key[path]][1]
+    )
+    if mode == "brep":
+        fallback_count = sum(
+            1 for path, _ in leaf_list
+            if path in leaf_mesh_key and not shared_geometries[leaf_mesh_key[path]][1]
+        )
+        if mismatch_count:
+            sys.stderr.write(
+                f"sw_convert：警告：{mismatch_count} 个实例的 B-Rep 外形边界"
+                f"与原显示网格偏差超过 1.0mm 或非有限，已保留显示网格\n"
+            )
+        if fallback_count:
+            sys.stderr.write(
+                f"sw_convert：警告：{fallback_count} 个实例未使用 B-Rep，已回退显示网格\n"
+            )
 
     if not leaf_mesh_key:
         raise RuntimeError(f"未能从装配体提取任何显示几何（模式={mode}）：{source.name}")
@@ -1530,10 +1715,11 @@ def _convert_assembly(source, target, mode, use_appearance, tess_bin, progress):
             for idx, body in enumerate(bodies):
                 verts, indices = body[0], body[1]
                 circles = body[2] if len(body) > 2 else None
+                brep = body[3] if len(body) > 3 else None
                 mat = None
                 if catalog is not None and record is not None:
                     mat = catalog.for_piece(record, idx if is_brep else None, len(bodies))
-                prims.append((verts, indices, mat, circles))
+                prims.append((verts, indices, mat, circles, brep))
             gltf_mesh_cache[cache_key] = builder.add_mesh(prims)
         return gltf_mesh_cache[cache_key]
 

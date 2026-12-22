@@ -2,11 +2,11 @@
 
 项目名称待定，正式工作目录为 `/home/myself/workspace/f3d`。目前基于 F3D 4.0.1 开发，命令和软件包暂沿用 `f3d-clip`，当前包修订为 `4.0.1-6`。
 
-提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、任意方向剖面工具和距离、孔径、夹角和表面间距测量。SolidWorks 输入已内置原生 OpenSW 转换器（模式 A 显示网格直读 / 模式 B OpenSW+OCCT B-Rep 三角化），无需安装 FreeCAD。开发版对 OCCT 读取的完整圆边支持解析直径和中心距。直接打开 STEP 后可测两个对象的 OCCT 曲面最小间距，缺少解析形体或计算失败时回退到显示网格。详见测量报告的几何来源。精确建模与配合编辑仍在 CAD 中完成。
+提供 STEP 与 SolidWorks 模型浏览、中文部件树搜索、视口点选与树同步、隔离显示、任意方向剖面工具和距离、孔径、夹角和表面间距测量。SolidWorks 输入已内置原生 OpenSW 转换器（模式 A 显示网格直读 / 模式 B OpenSW+OCCT B-Rep 三角化），无需安装 FreeCAD。开发版对 OCCT 读取的完整圆边支持解析直径和中心距。Linux 开发版静态 OCCT 构建在 SW 模式 B 可保留完整导出的 OCCT BRep，用 `./bin/swview --mode=brep 零件或装配路径` 打开；仅从标准本机 `swview-native` 缓存读取，显示网格、LocalBodies、部分转换、单体超 16 MiB 或总量超 64 MiB 时不带实体。最小表面距离在带可用 OCCT 形体的模型上优先使用 OCCT 曲面，缺少实体或计算失败时回退显示网格；SW BRep 的实体干涉需要两个闭合实体。该 SW BRep 结果不保证与原始 SolidWorks 一致，质量估算仍基于显示网格。精确建模与配合编辑仍在 CAD 中完成。
 
-开发分支优化了大装配转换内存占用，增加转换进度显示和两种旧版 OLE 单实体零件的读取支持，适用范围和测试结果见 [项目现状](docs/PROJECT_STATUS.md)。这些改动尚未包含在下方发布包中。[Windows 4.0.1-7-win6 便携测试包](https://github.com/totrytakeoff/f3d/actions/runs/50832580607/artifacts/17452182531) 支持窗口内打开 SW、后台转换、取消重试、解析圆心吸附、物料清单、选中零件的质量估算、STEP 曲面间距与实体干涉检查。另见[构建记录](https://github.com/totrytakeoff/f3d/actions/runs/50832580607)。
+开发分支优化了大装配转换内存占用，增加转换进度显示和两种旧版 OLE 单实体零件的读取支持，适用范围和测试结果见 [项目现状](docs/PROJECT_STATUS.md)。这些改动尚未包含在下方发布包中。[Windows 4.0.1-7-win6 便携测试包](https://github.com/totrytakeoff/f3d/actions/runs/50832580607/artifacts/17452182531) 支持窗口内打开 SW、后台转换、取消重试、解析圆心吸附、物料清单、选中零件的质量估算、STEP 曲面间距与实体干涉检查；win6 不含本次 Linux 开发版的 SW 模式 B 实体保留功能。另见[构建记录](https://github.com/totrytakeoff/f3d/actions/runs/50832580607)。
 
-开发版可点击「清单」查看、筛选并导出 SolidWorks [装配物料清单](docs/BOM.md)。选中单件后点击「属性」，可以[估算闭合显示网格的体积、质心、质量和惯量](docs/MASS_PROPERTIES.md)。质量和惯量需要手填均匀密度。直接打开 STEP 时，按住 Ctrl 加选第二个实体，在「属性」中点击「检查实体干涉」可查看交集体积。
+开发版可点击「清单」查看、筛选并导出 SolidWorks [装配物料清单](docs/BOM.md)。选中单件后点击「属性」，可以[估算闭合显示网格的体积、质心、质量和惯量](docs/MASS_PROPERTIES.md)。质量和惯量需要手填均匀密度。直接打开 STEP，或在 Linux 开发版静态 OCCT 构建的模式 B 中保留两个闭合实体的 SW 模型上，按住 Ctrl 加选第二个实体，在「属性」中点击「检查实体干涉」可查看交集体积。
 
 ## 下载
 
@@ -41,6 +41,8 @@ cd /home/myself/workspace/f3d
 `H` 切换部件树，`D` 打开测量工具，`C` 开关剖面工具。树中单击选择，双击隔离/恢复。距离、圆孔、角度、平面关系与最小表面距离的操作见 [MEASUREMENT](docs/MEASUREMENT.md)，其余见 [USAGE](docs/USAGE.md)。
 
 SW 原生支持已内置（不依赖 FreeCAD）：默认 `SWVIEW_MODE=auto`（优先模式 A 直读显示网格秒开，缺失显示网格的零件自动回退模式 B OpenSW+OCCT B-Rep）；可通过 `--mode=mesh` / `--mode=brep` 或 `SWVIEW_MODE` 显式指定。
+
+Linux 开发版大装配交互降载默认关闭，可用 `F3D_CAD_LOD=1 ./bin/f3d-clip` 试用：全景旋转、平移或缩放期间暂略投影包围盒不足 8 像素的小件，松开后恢复，放大近看时不启用。
 
 SW 输入默认提取源颜色及材料信息并生成共享实例的 glTF；设置 `SWVIEW_SOURCE_APPEARANCE=0` 可关闭原始外观提取。范围与实际渲染结果见 [APPEARANCE](docs/APPEARANCE.md)。
 

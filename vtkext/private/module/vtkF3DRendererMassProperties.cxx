@@ -555,7 +555,7 @@ bool vtkF3DRenderer::ComputeInterference(InterferenceResult& result, std::string
     }
     if (!FindOCCTShapeCommand(data, solids[index].Marker, solids[index].Command))
     {
-      return fail("选中对象缺少可用的 OCCT 实体数据（显示网格或 SW glTF 无法判断实体干涉），"
+      return fail("选中对象缺少可用的 OCCT 实体数据（仅显示网格无法判断实体干涉），"
                   "可改用表面最小距离作参考；不能用零间距或包围盒代替实体干涉");
     }
   }

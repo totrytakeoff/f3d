@@ -1,4 +1,5 @@
 #include "F3DOCCTShapeDistance.h"
+#include "F3DOCCTSWBRep.h"
 
 #include "F3DOCCTDistanceProtocol.h"
 
@@ -15,6 +16,8 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepExtrema_SupportType.hxx>
 #include <BRepGProp.hxx>
+#include <BRepTools.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
@@ -33,6 +36,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <sstream>
+#include <string>
+#include <utility>
 
 namespace
 {
@@ -204,7 +210,50 @@ public:
   void SetShape(const TopoDS_Shape& shape, const double placement[16])
   {
     this->Shape = shape;
+    this->LazyBrep = false;
+    this->BrepAttempted = false;
+    this->Brep.clear();
     std::copy(placement, placement + 16, this->Placement.begin());
+  }
+
+  void SetBrep(const char* data, std::size_t size, const double placement[16])
+  {
+    this->Shape.Nullify();
+    this->LazyBrep = true;
+    this->BrepAttempted = false;
+    this->Brep.assign(data, size);
+    std::copy(placement, placement + 16, this->Placement.begin());
+  }
+
+  const TopoDS_Shape& GetShape() const
+  {
+    if (!this->LazyBrep || this->BrepAttempted)
+    {
+      return this->Shape;
+    }
+    this->BrepAttempted = true;
+    this->Shape.Nullify();
+    try
+    {
+      std::istringstream stream(this->Brep);
+      BRep_Builder builder;
+      TopoDS_Shape loaded;
+      BRepTools::Read(loaded, stream, builder);
+      if (!loaded.IsNull())
+      {
+        this->Shape = loaded;
+      }
+    }
+    catch (const Standard_Failure&)
+    {
+      this->Shape.Nullify();
+    }
+    catch (...)
+    {
+      this->Shape.Nullify();
+    }
+    std::string().swap(this->Brep);
+    return this->Shape;
   }
 
   void Execute(vtkObject*, unsigned long eventId, void* callData) override
@@ -244,7 +293,9 @@ protected:
 private:
   void Measure(const vtkF3DOCCTShapeDistanceCommand& other, Request& request) const
   {
-    if (this->Shape.IsNull() || other.Shape.IsNull())
+    const TopoDS_Shape& shapeA = this->GetShape();
+    const TopoDS_Shape& shapeB = other.GetShape();
+    if (shapeA.IsNull() || shapeB.IsNull())
     {
       request.Result = Status::NoShape;
       return;
@@ -266,8 +317,7 @@ private:
       trsfB.SetValues(matrixB[0], matrixB[1], matrixB[2], matrixB[3], matrixB[4], matrixB[5],
         matrixB[6], matrixB[7], matrixB[8], matrixB[9], matrixB[10], matrixB[11]);
       TopoDS_Compound facesA, facesB;
-      if (!BuildFaceCompound(this->Shape, trsfA, facesA) ||
-        !BuildFaceCompound(other.Shape, trsfB, facesB))
+      if (!BuildFaceCompound(shapeA, trsfA, facesA) || !BuildFaceCompound(shapeB, trsfB, facesB))
       {
         request.Result = Status::NoShape;
         return;
@@ -317,7 +367,9 @@ private:
     request.VolumeA = 0.0;
     request.VolumeB = 0.0;
     request.VolumeTolerance = 0.0;
-    if (this->Shape.IsNull() || other.Shape.IsNull())
+    const TopoDS_Shape& shapeA = this->GetShape();
+    const TopoDS_Shape& shapeB = other.GetShape();
+    if (shapeA.IsNull() || shapeB.IsNull())
     {
       request.Result = Status::NoShape;
       return;
@@ -335,8 +387,8 @@ private:
     {
       TopoDS_Solid solidA, solidB;
       std::size_t facesA = 0, edgesA = 0, facesB = 0, edgesB = 0;
-      const ShapeCheck checkA = CheckSingleClosedSolid(this->Shape, solidA, facesA, edgesA);
-      const ShapeCheck checkB = CheckSingleClosedSolid(other.Shape, solidB, facesB, edgesB);
+      const ShapeCheck checkA = CheckSingleClosedSolid(shapeA, solidA, facesA, edgesA);
+      const ShapeCheck checkB = CheckSingleClosedSolid(shapeB, solidB, facesB, edgesB);
       if (checkA == ShapeCheck::TooComplex || checkB == ShapeCheck::TooComplex ||
         facesA + facesB > MaxInterferenceFaces || edgesA + edgesB > MaxInterferenceEdges)
       {
@@ -454,7 +506,10 @@ private:
     }
   }
 
-  TopoDS_Shape Shape;
+  mutable TopoDS_Shape Shape;
+  bool LazyBrep = false;
+  mutable bool BrepAttempted = false;
+  mutable std::string Brep;
   std::array<double, 16> Placement{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 };
 }
@@ -477,5 +532,25 @@ void AttachShape(vtkPolyData* polydata, const TopoDS_Shape& shape, const double 
   const unsigned long tag = marker->AddObserver(CommandEventId, command.GetPointer());
   marker->SetValue(0, static_cast<vtkTypeUInt64>(tag));
   polydata->GetFieldData()->AddArray(marker);
+}
+
+bool AttachBrep(
+  vtkPolyData* polydata, const char* data, std::size_t size, const double placement[16])
+{
+  if (!polydata || !data || size == 0 || !placement)
+  {
+    return false;
+  }
+  vtkNew<vtkTypeUInt64Array> marker;
+  marker->SetName(MarkerArrayName);
+  marker->SetNumberOfComponents(1);
+  marker->SetNumberOfTuples(1);
+  marker->SetValue(0, 0);
+  vtkNew<vtkF3DOCCTShapeDistanceCommand> command;
+  command->SetBrep(data, size, placement);
+  const unsigned long tag = marker->AddObserver(CommandEventId, command.GetPointer());
+  marker->SetValue(0, static_cast<vtkTypeUInt64>(tag));
+  polydata->GetFieldData()->AddArray(marker);
+  return true;
 }
 }

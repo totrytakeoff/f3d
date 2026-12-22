@@ -1,5 +1,6 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Tool.hxx>
 #include <Poly_Triangulation.hxx>
@@ -10,6 +11,7 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopTools_FormatVersion.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
@@ -25,9 +27,13 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,6 +45,7 @@ struct BodyMesh
   std::vector<float> Vertices;
   std::vector<uint32_t> Indices;
   std::vector<std::array<double, 9>> Circles;
+  TopoDS_Shape Shape;
 };
 
 void CollectFaces(const TopoDS_Shape& shape, BodyMesh& out)
@@ -291,8 +298,90 @@ void CollectCircles(const TopoDS_Shape& shape, BodyMesh& out)
   }
 }
 
-bool TessellateStep(
-  const std::string& inputPath, const std::string& outputPath, double linDefl, double angDefl)
+std::filesystem::path BrepSidecarPath(const std::string& outputPath)
+{
+  std::filesystem::path path(outputPath);
+  path.replace_extension(".brep");
+  return path;
+}
+
+std::string SerializeBrep(const TopoDS_Shape& shape)
+{
+  if (shape.IsNull())
+  {
+    return {};
+  }
+  try
+  {
+    std::ostringstream stream;
+    BRepTools::Write(shape, stream, Standard_False, Standard_False, TopTools_FormatVersion_CURRENT);
+    if (!stream)
+    {
+      return {};
+    }
+    return stream.str();
+  }
+  catch (const Standard_Failure&)
+  {
+    return {};
+  }
+}
+
+bool WriteBrepSidecar(const std::string& outputPath, const std::vector<BodyMesh>& bodies)
+{
+  static constexpr char kBrepMagic[8] = { 'F', '3', 'D', 'B', 'R', 'E', 'P', '\0' };
+  constexpr uint32_t kBrepVersion = 1;
+  constexpr uint64_t kMaxPayloadBytes = 16ull * 1024ull * 1024ull;
+  constexpr uint64_t kMaxTotalBytes = 64ull * 1024ull * 1024ull;
+  const std::filesystem::path sidecarPath = BrepSidecarPath(outputPath);
+#ifdef _WIN32
+  FILE* out = _wfopen(sidecarPath.c_str(), L"wbx");
+#else
+  FILE* out = std::fopen(sidecarPath.string().c_str(), "wbx");
+#endif
+  if (!out)
+  {
+    return false;
+  }
+  const uint32_t count = static_cast<uint32_t>(bodies.size());
+  bool ok = std::fwrite(kBrepMagic, 1, sizeof(kBrepMagic), out) == sizeof(kBrepMagic) &&
+    std::fwrite(&kBrepVersion, 1, sizeof(kBrepVersion), out) == sizeof(kBrepVersion) &&
+    std::fwrite(&count, 1, sizeof(count), out) == sizeof(count);
+  uint64_t totalBytes = 0;
+  for (const auto& body : bodies)
+  {
+    if (!ok)
+    {
+      break;
+    }
+    const std::string payload = SerializeBrep(body.Shape);
+    uint32_t size = 0;
+    if (payload.size() > 0 && payload.size() <= kMaxPayloadBytes &&
+      payload.size() <= kMaxTotalBytes - totalBytes)
+    {
+      size = static_cast<uint32_t>(payload.size());
+      totalBytes += size;
+    }
+    if (std::fwrite(&size, 1, sizeof(size), out) != sizeof(size))
+    {
+      ok = false;
+      break;
+    }
+    if (size > 0 && std::fwrite(payload.data(), 1, size, out) != size)
+    {
+      ok = false;
+      break;
+    }
+  }
+  if (std::fclose(out) != 0)
+  {
+    ok = false;
+  }
+  return ok;
+}
+
+bool TessellateStep(const std::string& inputPath, const std::string& outputPath, double linDefl,
+  double angDefl, bool writeBrep = false)
 {
   STEPControl_Reader reader;
   if (reader.ReadFile(inputPath.c_str()) != IFSelect_RetDone)
@@ -320,6 +409,7 @@ bool TessellateStep(
     if (!body.Indices.empty())
     {
       CollectCircles(shape, body);
+      body.Shape = shape;
       bodies.push_back(std::move(body));
     }
   }
@@ -330,6 +420,7 @@ bool TessellateStep(
     if (!body.Indices.empty())
     {
       CollectCircles(root, body);
+      body.Shape = root;
       bodies.push_back(std::move(body));
     }
   }
@@ -384,7 +475,13 @@ bool TessellateStep(
       }
     }
   }
-  return static_cast<bool>(out);
+  out.close();
+  const bool wroteBin = static_cast<bool>(out);
+  if (wroteBin && writeBrep && !WriteBrepSidecar(outputPath, bodies))
+  {
+    std::cerr << "f3d-step-tess: failed to write BREP sidecar for " << outputPath << "\n";
+  }
+  return wroteBin;
 }
 }
 
@@ -394,6 +491,7 @@ int main(int argc, char** argv)
   {
     const double linDefl = argc >= 4 ? std::atof(argv[3]) : 0.1;
     const double angDefl = argc >= 5 ? std::atof(argv[4]) : 0.5;
+    const bool writeBrep = argc >= 6 && std::string(argv[5]) == "--brep";
     std::ifstream manifest(argv[2]);
     if (!manifest)
     {
@@ -415,7 +513,7 @@ int main(int argc, char** argv)
       }
       const std::string inPath = line.substr(0, tab);
       const std::string outPath = line.substr(tab + 1);
-      if (!TessellateStep(inPath, outPath, linDefl, angDefl))
+      if (!TessellateStep(inPath, outPath, linDefl, angDefl, writeBrep))
       {
         ++failures;
       }

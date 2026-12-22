@@ -15,14 +15,20 @@
 #include <vtkBoundingBox.h>
 #include <vtkCamera.h>
 #include <vtkCameraPass.h>
+#include <vtkCellArray.h>
+#include <vtkDataArray.h>
 #include <vtkDualDepthPeelingPass.h>
+#include <vtkFloatArray.h>
+#include <vtkGlyph3DMapper.h>
 #include <vtkInformation.h>
 #include <vtkInformationIntegerKey.h>
 #include <vtkInteractorObserver.h>
 #include <vtkInteractorStyle.h>
 #include <vtkLightsPass.h>
+#include <vtkMapper.h>
 #include <vtkMath.h>
 #include <vtkMatrix4x4.h>
+#include <vtkNew.h>
 #include <vtkObjectFactory.h>
 #include <vtkOpaquePass.h>
 #include <vtkOpenGLRenderUtilities.h>
@@ -31,7 +37,9 @@
 #include <vtkOpenGLState.h>
 #include <vtkOpenGLVertexBufferObjectGroup.h>
 #include <vtkOverlayPass.h>
+#include <vtkPlaneCollection.h>
 #include <vtkPointData.h>
+#include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
 #include <vtkProp.h>
@@ -59,16 +67,161 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <sstream>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 vtkStandardNewMacro(vtkF3DRenderPass);
 
 vtkInformationKeyMacro(vtkF3DRenderPass, RENDER_UI_ONLY, Integer);
+
+namespace
+{
+struct F3DInstancingMaterialKey
+{
+  double Color[3] = {};
+  double Ambient = 0.0;
+  double Diffuse = 0.0;
+  double Specular = 0.0;
+  double SpecularPower = 0.0;
+  double Opacity = 1.0;
+  double EdgeOpacity = 1.0;
+  double AmbientColor[3] = {};
+  double DiffuseColor[3] = {};
+  double SpecularColor[3] = {};
+  double EdgeColor[3] = {};
+  double VertexColor[3] = {};
+  double EdgeTint[3] = {};
+  double EmissiveFactor[3] = {};
+  double CoatColor[3] = {};
+  double SelectionColor[4] = {};
+  double SelectionLineWidth = 0.0;
+  double SelectionPointSize = 0.0;
+  double LineWidth = 0.0;
+  double EdgeWidth = 0.0;
+  double PointSize = 0.0;
+  double BaseIOR = 0.0;
+  double Metallic = 0.0;
+  double Roughness = 0.0;
+  double Anisotropy = 0.0;
+  double AnisotropyRotation = 0.0;
+  double CoatIOR = 0.0;
+  double CoatRoughness = 0.0;
+  double CoatStrength = 0.0;
+  double CoatNormalScale = 0.0;
+  double NormalScale = 0.0;
+  double OcclusionStrength = 0.0;
+  int Lighting = 0;
+  int Interpolation = 0;
+  int Representation = 0;
+  int EdgeVisibility = 0;
+  int VertexVisibility = 0;
+  int BackfaceCulling = 0;
+  int FrontfaceCulling = 0;
+  int Shading = 0;
+  int ShowTexturesOnBackface = 0;
+  int RenderPointsAsSpheres = 0;
+  int RenderLinesAsTubes = 0;
+
+  bool operator==(const F3DInstancingMaterialKey&) const = default;
+};
+
+struct F3DInstancingKey
+{
+  const void* Points = nullptr;
+  const void* Polys = nullptr;
+  const void* Normals = nullptr;
+  vtkIdType NumPoints = 0;
+  vtkIdType NumPolys = 0;
+  vtkMTimeType InputMTime = 0;
+  vtkMTimeType PointsMTime = 0;
+  vtkMTimeType PolysMTime = 0;
+  vtkMTimeType NormalsMTime = 0;
+  F3DInstancingMaterialKey Material;
+
+  bool operator==(const F3DInstancingKey&) const = default;
+};
+
+struct F3DInstancingTransform
+{
+  double Quat[4] = { 1.0, 0.0, 0.0, 0.0 };
+  double Scale = 1.0;
+  double Translation[3] = {};
+  std::array<double, 16> Matrix = {};
+};
+
+struct F3DInstancingCandidate
+{
+  vtkActor* Actor = nullptr;
+  F3DInstancingKey Key;
+  F3DInstancingTransform Transform;
+};
+
+struct F3DInstancingGroup
+{
+  F3DInstancingKey Key;
+  std::vector<F3DInstancingCandidate> Items;
+};
+
+struct F3DInstancingBatch
+{
+  F3DInstancingKey Key;
+  vtkSmartPointer<vtkActor> GlyphActor;
+  vtkSmartPointer<vtkGlyph3DMapper> Mapper;
+  vtkSmartPointer<vtkPolyData> InstanceData;
+  vtkSmartPointer<vtkPolyData> SourceData;
+  vtkSmartPointer<vtkPoints> InstancePoints;
+  vtkSmartPointer<vtkFloatArray> OrientationArray;
+  vtkSmartPointer<vtkFloatArray> ScaleArray;
+  std::vector<const vtkActor*> SourceActors;
+  std::vector<std::array<double, 16>> Matrices;
+};
+
+struct F3DInstancingPropStamp
+{
+  vtkProp* Prop = nullptr;
+  vtkActor* Actor = nullptr;
+  vtkAbstractMapper* Mapper = nullptr;
+  vtkPolyData* Input = nullptr;
+  vtkPoints* Points = nullptr;
+  vtkCellArray* Polys = nullptr;
+  vtkDataArray* Normals = nullptr;
+  vtkProperty* Property = nullptr;
+  vtkProperty* BackfaceProperty = nullptr;
+  vtkShaderProperty* ShaderProperty = nullptr;
+  vtkMatrix4x4* Matrix = nullptr;
+  vtkPlaneCollection* ClippingPlanes = nullptr;
+  int NumClippingPlanes = 0;
+  vtkMTimeType PropMTime = 0;
+  vtkMTimeType ActorMTime = 0;
+  vtkMTimeType MapperMTime = 0;
+  vtkMTimeType InputMTime = 0;
+  vtkMTimeType PointsMTime = 0;
+  vtkMTimeType PolysMTime = 0;
+  vtkMTimeType NormalsMTime = 0;
+  vtkMTimeType PropertyMTime = 0;
+  vtkMTimeType BackfacePropertyMTime = 0;
+  vtkMTimeType ShaderPropertyMTime = 0;
+  vtkMTimeType MatrixMTime = 0;
+  vtkMTimeType ClippingPlanesMTime = 0;
+
+  bool operator==(const F3DInstancingPropStamp&) const = default;
+};
+} // namespace
+
+struct vtkF3DInstancingState
+{
+  std::vector<std::shared_ptr<F3DInstancingBatch>> Batches;
+  std::vector<F3DInstancingPropStamp> Props;
+  bool Valid = false;
+};
 
 namespace
 {
@@ -413,6 +566,480 @@ bool IsProjectedBoundsSmall(const double bounds[6], vtkMatrix4x4* worldToClip, d
   const double heightPixels = 0.5 * (maxY - minY) * viewportHeight;
   return std::max(widthPixels, heightPixels) < maxPixels;
 }
+
+bool IsCadInstancingEnabled()
+{
+  static const bool enabled = []()
+  {
+    const char* value = std::getenv("F3D_CAD_INSTANCING");
+    return value && value[0] == '1' && value[1] == '\0';
+  }();
+  return enabled;
+}
+
+F3DInstancingMaterialKey MakeInstancingMaterialKey(vtkProperty* p)
+{
+  F3DInstancingMaterialKey key;
+  const double* color = p->GetColor();
+  std::copy(color, color + 3, key.Color);
+  key.Ambient = p->GetAmbient();
+  key.Diffuse = p->GetDiffuse();
+  key.Specular = p->GetSpecular();
+  key.SpecularPower = p->GetSpecularPower();
+  key.Opacity = p->GetOpacity();
+  key.EdgeOpacity = p->GetEdgeOpacity();
+  std::copy(p->GetAmbientColor(), p->GetAmbientColor() + 3, key.AmbientColor);
+  std::copy(p->GetDiffuseColor(), p->GetDiffuseColor() + 3, key.DiffuseColor);
+  std::copy(p->GetSpecularColor(), p->GetSpecularColor() + 3, key.SpecularColor);
+  std::copy(p->GetEdgeColor(), p->GetEdgeColor() + 3, key.EdgeColor);
+  std::copy(p->GetVertexColor(), p->GetVertexColor() + 3, key.VertexColor);
+  std::copy(p->GetEdgeTint(), p->GetEdgeTint() + 3, key.EdgeTint);
+  std::copy(p->GetEmissiveFactor(), p->GetEmissiveFactor() + 3, key.EmissiveFactor);
+  std::copy(p->GetCoatColor(), p->GetCoatColor() + 3, key.CoatColor);
+  std::copy(p->GetSelectionColor(), p->GetSelectionColor() + 4, key.SelectionColor);
+  key.SelectionLineWidth = p->GetSelectionLineWidth();
+  key.SelectionPointSize = p->GetSelectionPointSize();
+  key.LineWidth = p->GetLineWidth();
+  key.EdgeWidth = p->GetEdgeWidth();
+  key.PointSize = p->GetPointSize();
+  key.BaseIOR = p->GetBaseIOR();
+  key.Metallic = p->GetMetallic();
+  key.Roughness = p->GetRoughness();
+  key.Anisotropy = p->GetAnisotropy();
+  key.AnisotropyRotation = p->GetAnisotropyRotation();
+  key.CoatIOR = p->GetCoatIOR();
+  key.CoatRoughness = p->GetCoatRoughness();
+  key.CoatStrength = p->GetCoatStrength();
+  key.CoatNormalScale = p->GetCoatNormalScale();
+  key.NormalScale = p->GetNormalScale();
+  key.OcclusionStrength = p->GetOcclusionStrength();
+  key.Lighting = p->GetLighting() ? 1 : 0;
+  key.Interpolation = p->GetInterpolation();
+  key.Representation = p->GetRepresentation();
+  key.EdgeVisibility = p->GetEdgeVisibility() ? 1 : 0;
+  key.VertexVisibility = p->GetVertexVisibility() ? 1 : 0;
+  key.BackfaceCulling = p->GetBackfaceCulling() ? 1 : 0;
+  key.FrontfaceCulling = p->GetFrontfaceCulling() ? 1 : 0;
+  key.Shading = p->GetShading() ? 1 : 0;
+  key.ShowTexturesOnBackface = p->GetShowTexturesOnBackface() ? 1 : 0;
+  key.RenderPointsAsSpheres = p->GetRenderPointsAsSpheres() ? 1 : 0;
+  key.RenderLinesAsTubes = p->GetRenderLinesAsTubes() ? 1 : 0;
+  return key;
+}
+
+bool ExtractInstancingTransform(vtkMatrix4x4* m, F3DInstancingTransform& out)
+{
+  if (!m)
+  {
+    return false;
+  }
+  for (int i = 0; i < 4; i++)
+  {
+    for (int j = 0; j < 4; j++)
+    {
+      if (!std::isfinite(m->GetElement(i, j)))
+      {
+        return false;
+      }
+    }
+  }
+  if (std::abs(m->GetElement(3, 0)) > 1e-9 || std::abs(m->GetElement(3, 1)) > 1e-9 ||
+    std::abs(m->GetElement(3, 2)) > 1e-9 || std::abs(m->GetElement(3, 3) - 1.0) > 1e-9)
+  {
+    return false;
+  }
+  double a[3][3];
+  for (int r = 0; r < 3; r++)
+  {
+    for (int c = 0; c < 3; c++)
+    {
+      a[r][c] = m->GetElement(r, c);
+    }
+  }
+  double len[3];
+  for (int c = 0; c < 3; c++)
+  {
+    len[c] = std::sqrt(a[0][c] * a[0][c] + a[1][c] * a[1][c] + a[2][c] * a[2][c]);
+  }
+  const double s = len[0];
+  if (!std::isfinite(s) || s <= 1e-12)
+  {
+    return false;
+  }
+  for (int c = 0; c < 3; c++)
+  {
+    if (std::abs(len[c] - s) > 1e-6 * s)
+    {
+      return false;
+    }
+  }
+  for (int c0 = 0; c0 < 3; c0++)
+  {
+    for (int c1 = c0 + 1; c1 < 3; c1++)
+    {
+      const double dot = a[0][c0] * a[0][c1] + a[1][c0] * a[1][c1] + a[2][c0] * a[2][c1];
+      if (std::abs(dot) > 1e-6 * s * s)
+      {
+        return false;
+      }
+    }
+  }
+  const double det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) -
+    a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
+    a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+  if (!(det > 0.0) || std::abs(det / (s * s * s) - 1.0) > 3e-6)
+  {
+    return false;
+  }
+  double r[3][3];
+  for (int row = 0; row < 3; row++)
+  {
+    for (int col = 0; col < 3; col++)
+    {
+      r[row][col] = a[row][col] / s;
+    }
+  }
+  double q[4];
+  vtkMath::Matrix3x3ToQuaternion(r, q);
+  const double qn = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+  if (!std::isfinite(qn) || qn <= 1e-12)
+  {
+    return false;
+  }
+  for (int i = 0; i < 4; i++)
+  {
+    out.Quat[i] = q[i] / qn;
+  }
+  out.Scale = s;
+  for (int i = 0; i < 3; i++)
+  {
+    out.Translation[i] = m->GetElement(i, 3);
+  }
+  for (int i = 0; i < 4; i++)
+  {
+    for (int j = 0; j < 4; j++)
+    {
+      out.Matrix[4 * i + j] = m->GetElement(i, j);
+    }
+  }
+  return true;
+}
+
+bool IsInstancingCandidate(
+  vtkActor* actor, F3DInstancingCandidate& candidate, vtkPolyData*& inputOut)
+{
+  if (!actor || !actor->GetVisibility())
+  {
+    return false;
+  }
+  vtkPolyDataMapper* mapper = vtkPolyDataMapper::SafeDownCast(actor->GetMapper());
+  if (!mapper || vtkF3DOpenGLGridMapper::SafeDownCast(mapper))
+  {
+    return false;
+  }
+  vtkProperty* property = actor->GetProperty();
+  if (!property)
+  {
+    return false;
+  }
+  if (property->GetRepresentation() != VTK_SURFACE || property->GetEdgeVisibility() ||
+    property->GetVertexVisibility())
+  {
+    return false;
+  }
+  if (!(property->GetOpacity() >= 1.0 - 1e-6))
+  {
+    return false;
+  }
+  if (!property->GetAllTextures().empty())
+  {
+    return false;
+  }
+  if (!property->GetLighting() && property->GetInterpolation() != VTK_PBR)
+  {
+    return false;
+  }
+  if (mapper->GetNumberOfClippingPlanes() != 0)
+  {
+    return false;
+  }
+  if (actor->GetBackfaceProperty() != nullptr)
+  {
+    return false;
+  }
+  vtkPolyData* input = mapper->GetNumberOfInputPorts() > 0 ? mapper->GetInput() : nullptr;
+  if (!input || !IsStaticTriangleCandidate(actor, mapper, input))
+  {
+    return false;
+  }
+  int cellFlag = 0;
+  if (mapper->GetScalarVisibility() &&
+    vtkAbstractMapper::GetAbstractScalars(input, mapper->GetScalarMode(),
+      mapper->GetArrayAccessMode(), mapper->GetArrayId(), mapper->GetArrayName(), cellFlag))
+  {
+    return false;
+  }
+  if (input->GetNumberOfStrips() != 0 || input->GetNumberOfPolys() == 0 ||
+    input->GetMaxCellSize() > 3)
+  {
+    return false;
+  }
+  vtkPoints* points = input->GetPoints();
+  vtkCellArray* polys = input->GetPolys();
+  vtkDataArray* normals = input->GetPointData() ? input->GetPointData()->GetNormals() : nullptr;
+  if (!points || !polys || actor->GetTexture() || actor->GetForceTranslucent())
+  {
+    return false;
+  }
+  if (HasSkinningOrMorphing(actor, input))
+  {
+    return false;
+  }
+  F3DInstancingTransform transform;
+  if (!ExtractInstancingTransform(actor->GetMatrix(), transform))
+  {
+    return false;
+  }
+  candidate.Actor = actor;
+  candidate.Transform = transform;
+  candidate.Key.Points = points;
+  candidate.Key.Polys = polys;
+  candidate.Key.Normals = normals;
+  candidate.Key.NumPoints = input->GetNumberOfPoints();
+  candidate.Key.NumPolys = input->GetNumberOfPolys();
+  candidate.Key.InputMTime = input->GetMTime();
+  candidate.Key.PointsMTime = points->GetMTime();
+  candidate.Key.PolysMTime = polys->GetMTime();
+  candidate.Key.NormalsMTime = normals ? normals->GetMTime() : 0;
+  candidate.Key.Material = MakeInstancingMaterialKey(property);
+  inputOut = input;
+  return true;
+}
+
+bool FillInstancingArrays(
+  F3DInstancingBatch* batch, const std::vector<F3DInstancingCandidate>& items, bool create)
+{
+  const vtkIdType count = static_cast<vtkIdType>(items.size());
+  if (create)
+  {
+    batch->InstancePoints = vtkSmartPointer<vtkPoints>::New();
+    batch->InstancePoints->SetDataTypeToDouble();
+    batch->InstancePoints->SetNumberOfPoints(count);
+    batch->OrientationArray = vtkSmartPointer<vtkFloatArray>::New();
+    batch->OrientationArray->SetName("orientation");
+    batch->OrientationArray->SetNumberOfComponents(4);
+    batch->OrientationArray->SetNumberOfTuples(count);
+    batch->ScaleArray = vtkSmartPointer<vtkFloatArray>::New();
+    batch->ScaleArray->SetName("scale");
+    batch->ScaleArray->SetNumberOfComponents(3);
+    batch->ScaleArray->SetNumberOfTuples(count);
+    batch->InstanceData = vtkSmartPointer<vtkPolyData>::New();
+    batch->InstanceData->SetPoints(batch->InstancePoints);
+    batch->InstanceData->GetPointData()->AddArray(batch->OrientationArray);
+    batch->InstanceData->GetPointData()->AddArray(batch->ScaleArray);
+  }
+  if (!batch->InstancePoints || !batch->OrientationArray || !batch->ScaleArray ||
+    batch->InstancePoints->GetNumberOfPoints() != count)
+  {
+    return false;
+  }
+  for (vtkIdType i = 0; i < count; i++)
+  {
+    const F3DInstancingTransform& t = items[static_cast<size_t>(i)].Transform;
+    batch->InstancePoints->SetPoint(i, t.Translation[0], t.Translation[1], t.Translation[2]);
+    const float q[4] = { static_cast<float>(t.Quat[0]), static_cast<float>(t.Quat[1]),
+      static_cast<float>(t.Quat[2]), static_cast<float>(t.Quat[3]) };
+    batch->OrientationArray->SetTypedTuple(i, q);
+    const float s = static_cast<float>(t.Scale);
+    batch->ScaleArray->SetTuple3(i, s, s, s);
+  }
+  batch->InstancePoints->Modified();
+  batch->OrientationArray->Modified();
+  batch->ScaleArray->Modified();
+  if (batch->InstanceData)
+  {
+    batch->InstanceData->Modified();
+  }
+  if (batch->Mapper)
+  {
+    batch->Mapper->Modified();
+  }
+  return true;
+}
+
+void ReleaseInstancingBatch(F3DInstancingBatch* batch, vtkWindow* window)
+{
+  if (!batch)
+  {
+    return;
+  }
+  if (batch->Mapper)
+  {
+    if (window)
+    {
+      batch->Mapper->ReleaseGraphicsResources(window);
+    }
+  }
+  if (batch->GlyphActor)
+  {
+    batch->GlyphActor->SetMapper(nullptr);
+  }
+}
+
+std::shared_ptr<F3DInstancingBatch> CreateInstancingBatch(
+  const F3DInstancingGroup& group, vtkPolyData* input, vtkActor* sourceActor)
+{
+  auto batch = std::make_shared<F3DInstancingBatch>();
+  batch->Key = group.Key;
+
+  vtkNew<vtkPolyData> source;
+  source->SetPoints(input->GetPoints());
+  source->SetPolys(input->GetPolys());
+  if (vtkDataArray* normals = input->GetPointData()->GetNormals())
+  {
+    source->GetPointData()->SetNormals(normals);
+  }
+  batch->SourceData = source;
+
+  if (!FillInstancingArrays(batch.get(), group.Items, true))
+  {
+    return nullptr;
+  }
+
+  batch->Mapper = vtkSmartPointer<vtkGlyph3DMapper>::New();
+  batch->Mapper->SetInputData(batch->InstanceData);
+  batch->Mapper->SetSourceData(batch->SourceData);
+  batch->Mapper->ScalingOn();
+  batch->Mapper->SetScaleModeToScaleByVectorComponents();
+  batch->Mapper->SetScaleArray("scale");
+  batch->Mapper->OrientOn();
+  batch->Mapper->SetOrientationModeToQuaternion();
+  batch->Mapper->SetOrientationArray("orientation");
+  batch->Mapper->SetScalarVisibility(false);
+  batch->Mapper->SetMasking(false);
+  batch->Mapper->SetSourceIndexing(false);
+  batch->Mapper->SetUseSelectionIds(false);
+  batch->Mapper->SetCullingAndLOD(false);
+
+  batch->GlyphActor = vtkSmartPointer<vtkActor>::New();
+  batch->GlyphActor->SetMapper(batch->Mapper);
+  vtkNew<vtkProperty> property;
+  property->DeepCopy(sourceActor->GetProperty());
+  batch->GlyphActor->SetProperty(property);
+  batch->GlyphActor->SetPickable(false);
+  batch->GlyphActor->SetUseBounds(false);
+  batch->GlyphActor->SetVisibility(true);
+  batch->GlyphActor->SetShaderProperty(sourceActor->GetShaderProperty());
+
+  batch->SourceActors.clear();
+  batch->SourceActors.reserve(group.Items.size());
+  batch->Matrices.clear();
+  batch->Matrices.reserve(group.Items.size());
+  for (const F3DInstancingCandidate& item : group.Items)
+  {
+    batch->SourceActors.push_back(item.Actor);
+    batch->Matrices.push_back(item.Transform.Matrix);
+  }
+  return batch;
+}
+
+F3DInstancingPropStamp MakeInstancingPropStamp(vtkProp* prop)
+{
+  F3DInstancingPropStamp stamp;
+  stamp.Prop = prop;
+  if (!prop)
+  {
+    return stamp;
+  }
+  stamp.PropMTime = prop->GetMTime();
+  vtkActor* actor = vtkActor::SafeDownCast(prop);
+  if (!actor)
+  {
+    return stamp;
+  }
+  stamp.Actor = actor;
+  stamp.ActorMTime = actor->GetMTime();
+  vtkAbstractMapper* mapper = actor->GetMapper();
+  stamp.Mapper = mapper;
+  if (mapper)
+  {
+    stamp.MapperMTime = mapper->GetMTime();
+    if (vtkMapper* baseMapper = vtkMapper::SafeDownCast(mapper))
+    {
+      stamp.NumClippingPlanes = baseMapper->GetNumberOfClippingPlanes();
+      stamp.ClippingPlanes = baseMapper->GetClippingPlanes();
+      if (stamp.ClippingPlanes)
+      {
+        stamp.ClippingPlanesMTime = stamp.ClippingPlanes->GetMTime();
+      }
+    }
+    if (vtkPolyDataMapper* polyDataMapper = vtkPolyDataMapper::SafeDownCast(mapper))
+    {
+      if (polyDataMapper->GetNumberOfInputPorts() > 0)
+      {
+        stamp.Input = polyDataMapper->GetInput();
+      }
+      if (stamp.Input)
+      {
+        stamp.InputMTime = stamp.Input->GetMTime();
+        stamp.Points = stamp.Input->GetPoints();
+        if (stamp.Points)
+        {
+          stamp.PointsMTime = stamp.Points->GetMTime();
+        }
+        stamp.Polys = stamp.Input->GetPolys();
+        if (stamp.Polys)
+        {
+          stamp.PolysMTime = stamp.Polys->GetMTime();
+        }
+        stamp.Normals =
+          stamp.Input->GetPointData() ? stamp.Input->GetPointData()->GetNormals() : nullptr;
+        if (stamp.Normals)
+        {
+          stamp.NormalsMTime = stamp.Normals->GetMTime();
+        }
+      }
+    }
+  }
+  stamp.Property = actor->GetProperty();
+  if (stamp.Property)
+  {
+    stamp.PropertyMTime = stamp.Property->GetMTime();
+  }
+  stamp.BackfaceProperty = actor->GetBackfaceProperty();
+  if (stamp.BackfaceProperty)
+  {
+    stamp.BackfacePropertyMTime = stamp.BackfaceProperty->GetMTime();
+  }
+  stamp.ShaderProperty = actor->GetShaderProperty();
+  if (stamp.ShaderProperty)
+  {
+    stamp.ShaderPropertyMTime = stamp.ShaderProperty->GetMTime();
+  }
+  stamp.Matrix = actor->GetMatrix();
+  if (stamp.Matrix)
+  {
+    stamp.MatrixMTime = stamp.Matrix->GetMTime();
+  }
+  return stamp;
+}
+
+bool InstancingStampsMatch(
+  const std::vector<vtkProp*>& props, const std::vector<F3DInstancingPropStamp>& stamps)
+{
+  if (props.size() != stamps.size())
+  {
+    return false;
+  }
+  for (size_t i = 0; i < props.size(); i++)
+  {
+    if (!(MakeInstancingPropStamp(props[i]) == stamps[i]))
+    {
+      return false;
+    }
+  }
+  return true;
+}
 }
 
 // ----------------------------------------------------------------------------
@@ -426,8 +1053,33 @@ void vtkF3DRenderPass::PrintSelf(ostream& os, vtkIndent indent)
 }
 
 // ----------------------------------------------------------------------------
+vtkF3DRenderPass::~vtkF3DRenderPass()
+{
+  if (this->Instancing)
+  {
+    for (auto& batch : this->Instancing->Batches)
+    {
+      ReleaseInstancingBatch(batch.get(), nullptr);
+    }
+    this->Instancing.reset();
+  }
+}
+
+// ----------------------------------------------------------------------------
 void vtkF3DRenderPass::ReleaseGraphicsResources(vtkWindow* w)
 {
+  if (this->Instancing)
+  {
+    for (auto& batch : this->Instancing->Batches)
+    {
+      ReleaseInstancingBatch(batch.get(), w);
+    }
+    this->Instancing->Batches.clear();
+    this->Instancing->Props.clear();
+    this->Instancing->Valid = false;
+  }
+  this->UseInstancedMainProps = false;
+  this->MainRenderProps.clear();
   if (this->BlendQuadHelper)
   {
     this->BlendQuadHelper->ReleaseGraphicsResources(w);
@@ -448,6 +1100,262 @@ void vtkF3DRenderPass::ReleaseGraphicsResources(vtkWindow* w)
   {
     this->MainOnTopPass->ReleaseGraphicsResources(w);
   }
+}
+
+// ----------------------------------------------------------------------------
+void vtkF3DRenderPass::UpdateInstancing(vtkRenderer* renderer)
+{
+  const bool enabled = IsCadInstancingEnabled();
+  vtkWindow* window = renderer ? renderer->GetRenderWindow() : nullptr;
+  if (!enabled)
+  {
+    if (this->Instancing)
+    {
+      for (auto& batch : this->Instancing->Batches)
+      {
+        ReleaseInstancingBatch(batch.get(), window);
+      }
+      this->Instancing->Batches.clear();
+      this->Instancing.reset();
+    }
+    this->UseInstancedMainProps = false;
+    this->MainRenderProps.clear();
+    return;
+  }
+
+  if (!this->Instancing)
+  {
+    this->Instancing = std::make_unique<vtkF3DInstancingState>();
+  }
+  const bool eligible = !this->UseRaytracing && renderer != nullptr && !renderer->GetSelector();
+  if (eligible && this->Instancing->Valid &&
+    InstancingStampsMatch(this->MainProps, this->Instancing->Props))
+  {
+    return;
+  }
+  std::vector<std::shared_ptr<F3DInstancingBatch>> oldBatches =
+    std::move(this->Instancing->Batches);
+  this->Instancing->Batches.clear();
+  this->Instancing->Props.clear();
+  this->Instancing->Valid = false;
+
+  std::vector<F3DInstancingGroup> groups;
+  if (eligible)
+  {
+    std::unordered_multimap<const void*, size_t> groupsByPoints;
+    for (vtkProp* prop : this->MainProps)
+    {
+      vtkActor* actor = vtkActor::SafeDownCast(prop);
+      if (!actor)
+      {
+        continue;
+      }
+      F3DInstancingCandidate candidate;
+      vtkPolyData* input = nullptr;
+      if (!IsInstancingCandidate(actor, candidate, input))
+      {
+        continue;
+      }
+      size_t groupIndex = std::numeric_limits<size_t>::max();
+      auto range = groupsByPoints.equal_range(candidate.Key.Points);
+      for (auto it = range.first; it != range.second; ++it)
+      {
+        if (groups[it->second].Key == candidate.Key)
+        {
+          groupIndex = it->second;
+          break;
+        }
+      }
+      if (groupIndex == std::numeric_limits<size_t>::max())
+      {
+        F3DInstancingGroup group;
+        group.Key = candidate.Key;
+        group.Items.push_back(candidate);
+        groupIndex = groups.size();
+        groups.push_back(std::move(group));
+        groupsByPoints.emplace(candidate.Key.Points, groupIndex);
+      }
+      else
+      {
+        groups[groupIndex].Items.push_back(candidate);
+      }
+    }
+  }
+
+  std::unordered_set<F3DInstancingBatch*> usedOld;
+  std::unordered_map<vtkActor*, vtkActor*> replaced;
+  std::vector<std::shared_ptr<F3DInstancingBatch>> newBatches;
+  int batchedActorCount = 0;
+
+  std::unordered_multimap<const void*, size_t> oldBatchesByPoints;
+  oldBatchesByPoints.reserve(oldBatches.size());
+  for (size_t i = 0; i < oldBatches.size(); i++)
+  {
+    if (oldBatches[i])
+    {
+      oldBatchesByPoints.emplace(oldBatches[i]->Key.Points, i);
+    }
+  }
+
+  for (const F3DInstancingGroup& group : groups)
+  {
+    if (group.Items.size() < 8)
+    {
+      continue;
+    }
+    std::shared_ptr<F3DInstancingBatch> batch;
+    auto oldRange = oldBatchesByPoints.equal_range(group.Key.Points);
+    for (auto it = oldRange.first; it != oldRange.second; ++it)
+    {
+      std::shared_ptr<F3DInstancingBatch>& oldBatch = oldBatches[it->second];
+      if (!oldBatch || usedOld.count(oldBatch.get()) != 0)
+      {
+        continue;
+      }
+      if (!(oldBatch->Key == group.Key) || oldBatch->SourceActors.size() != group.Items.size())
+      {
+        continue;
+      }
+      bool sameActors = true;
+      for (size_t i = 0; i < group.Items.size(); i++)
+      {
+        if (oldBatch->SourceActors[i] != group.Items[i].Actor)
+        {
+          sameActors = false;
+          break;
+        }
+      }
+      if (!sameActors)
+      {
+        continue;
+      }
+      batch = oldBatch;
+      usedOld.insert(oldBatch.get());
+      break;
+    }
+
+    if (batch)
+    {
+      bool matricesChanged = batch->Matrices.size() != group.Items.size();
+      if (!matricesChanged)
+      {
+        for (size_t i = 0; i < group.Items.size() && !matricesChanged; i++)
+        {
+          for (size_t j = 0; j < 16; j++)
+          {
+            if (batch->Matrices[i][j] != group.Items[i].Transform.Matrix[j])
+            {
+              matricesChanged = true;
+              break;
+            }
+          }
+        }
+      }
+      if (matricesChanged)
+      {
+        if (!FillInstancingArrays(batch.get(), group.Items, false))
+        {
+          ReleaseInstancingBatch(batch.get(), window);
+          batch.reset();
+        }
+        else
+        {
+          batch->Matrices.clear();
+          batch->Matrices.reserve(group.Items.size());
+          for (const F3DInstancingCandidate& item : group.Items)
+          {
+            batch->Matrices.push_back(item.Transform.Matrix);
+          }
+        }
+      }
+      if (batch && batch->GlyphActor)
+      {
+        vtkShaderProperty* shaderProperty = group.Items[0].Actor->GetShaderProperty();
+        if (shaderProperty && batch->GlyphActor->GetShaderProperty() != shaderProperty)
+        {
+          batch->GlyphActor->SetShaderProperty(shaderProperty);
+        }
+        batch->GlyphActor->VisibilityOn();
+      }
+    }
+    else
+    {
+      vtkPolyDataMapper* mapper =
+        vtkPolyDataMapper::SafeDownCast(group.Items[0].Actor->GetMapper());
+      vtkPolyData* input =
+        mapper && mapper->GetNumberOfInputPorts() > 0 ? mapper->GetInput() : nullptr;
+      if (input)
+      {
+        batch = CreateInstancingBatch(group, input, group.Items[0].Actor);
+      }
+    }
+    if (batch && batch->GlyphActor)
+    {
+      newBatches.push_back(batch);
+      batchedActorCount += static_cast<int>(group.Items.size());
+      for (const F3DInstancingCandidate& item : group.Items)
+      {
+        replaced[item.Actor] = batch->GlyphActor;
+      }
+    }
+  }
+
+  for (auto& oldBatch : oldBatches)
+  {
+    if (oldBatch && usedOld.count(oldBatch.get()) == 0)
+    {
+      ReleaseInstancingBatch(oldBatch.get(), window);
+    }
+  }
+  this->Instancing->Batches = std::move(newBatches);
+  if (eligible)
+  {
+    this->Instancing->Props.reserve(this->MainProps.size());
+    for (vtkProp* prop : this->MainProps)
+    {
+      this->Instancing->Props.push_back(MakeInstancingPropStamp(prop));
+    }
+    this->Instancing->Valid = true;
+  }
+  else
+  {
+    this->Instancing->Valid = false;
+  }
+
+  static std::atomic<bool> loggedInstancing{ false };
+  if (!loggedInstancing.exchange(true))
+  {
+    std::ostringstream message;
+    message << "F3D_CAD_INSTANCING: batched " << batchedActorCount << " actors into "
+            << this->Instancing->Batches.size() << " draws";
+    F3DLog::Print(F3DLog::Severity::Info, message.str());
+  }
+
+  this->MainRenderProps.clear();
+  if (this->Instancing->Batches.empty())
+  {
+    this->UseInstancedMainProps = false;
+    return;
+  }
+  this->MainRenderProps.reserve(this->MainProps.size());
+  std::unordered_set<vtkActor*> emittedGlyphs;
+  for (vtkProp* prop : this->MainProps)
+  {
+    vtkActor* actor = vtkActor::SafeDownCast(prop);
+    auto it = actor ? replaced.find(actor) : replaced.end();
+    if (it != replaced.end())
+    {
+      if (emittedGlyphs.insert(it->second).second)
+      {
+        this->MainRenderProps.push_back(it->second);
+      }
+    }
+    else
+    {
+      this->MainRenderProps.push_back(prop);
+    }
+  }
+  this->UseInstancedMainProps = true;
 }
 
 // ----------------------------------------------------------------------------
@@ -705,6 +1613,22 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
 
   // Grid actors can become visible after this pass was initialized (for instance when the
   // first model is loaded into an empty scene). Always refresh their reflection textures.
+  auto updateInstancing = [&]()
+  {
+    // A changing set of visible actors would rebuild GPU buffers on every camera move.
+    if (cullEnabled || lodEnabled)
+    {
+      this->UseInstancedMainProps = false;
+      this->MainRenderProps.clear();
+      if (this->Instancing)
+      {
+        this->Instancing->Valid = false;
+      }
+      return;
+    }
+    this->UpdateInstancing(renderer);
+  };
+
   auto bindReflectionTextures = [this, &gridMappers]()
   {
     for (vtkF3DOpenGLGridMapper* gridMapper : gridMappers)
@@ -719,6 +1643,7 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
   if (this->InitializeTime == this->MTime)
   {
     // already initialized, but the grid actor or its visibility may have changed
+    updateInstancing();
     bindReflectionTextures();
     return;
   }
@@ -892,6 +1817,7 @@ void vtkF3DRenderPass::Initialize(const vtkRenderState* s)
 
   this->InitializeTime = this->GetMTime();
 
+  updateInstancing();
   bindReflectionTextures();
 }
 
@@ -1293,8 +2219,9 @@ void vtkF3DRenderPass::Render(const vtkRenderState* s)
     }
 
     vtkRenderState mainState(s->GetRenderer());
+    auto& mainRenderProps = this->UseInstancedMainProps ? this->MainRenderProps : this->MainProps;
     mainState.SetPropArrayAndCount(
-      this->MainProps.data(), static_cast<int>(this->MainProps.size()));
+      mainRenderProps.data(), static_cast<int>(mainRenderProps.size()));
     mainState.SetFrameBuffer(s->GetFrameBuffer());
 
     this->MainPass->Render(&mainState);

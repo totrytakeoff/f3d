@@ -42,7 +42,9 @@ cd /home/myself/workspace/f3d
 
 SW 原生支持已内置（不依赖 FreeCAD）：默认 `SWVIEW_MODE=auto`（优先模式 A 直读显示网格秒开，缺失显示网格的零件自动回退模式 B OpenSW+OCCT B-Rep）；可通过 `--mode=mesh` / `--mode=brep` 或 `SWVIEW_MODE` 显式指定。
 
-Linux 开发版大装配交互降载默认关闭，可用 `F3D_CAD_LOD=1 ./bin/f3d-clip` 试用：全景旋转、平移或缩放期间暂略投影包围盒不足 8 像素的小件，松开后恢复，放大近看时不启用。
+Linux 开发版大装配交互降载默认关闭，可用 `F3D_CAD_LOD=1 ./bin/f3d-clip` 试用：全景旋转、平移或缩放期间暂略投影包围盒不足 8 像素的小件，松开后恢复，放大近看时不启用。另可选 `F3D_CAD_INSTANCING=1` 合并绘制至少 8 个几何和材质一致的可见不透明三角网格实例。拾取、导出和测量仍使用原物体。视锥剔除或交互降载生效时恢复普通绘制，剖切和带贴图的物体也沿用普通绘制。
+
+开发版在「剖面」面板新增「测量截面」（命令 `clip_measure [1|2]`），标明来源为显示网格，输出净面积（mm²）、含孔周长（mm）及逐环 JSON；重叠按可见实例累加，双平面各自测量完整截面，不完整截面会给出提示，单位未知时需先设置 `measure_units mm`。测量面板新增默认关闭的「吸附解析边与端点」（`measure_snap_feature on|off`），适用于有 OCCT 形体的 STEP 及保留实体的 SW，范围、优先级与回退见 [MEASUREMENT](docs/MEASUREMENT.md)。
 
 SW 输入默认提取源颜色及材料信息并生成共享实例的 glTF；设置 `SWVIEW_SOURCE_APPEARANCE=0` 可关闭原始外观提取。范围与实际渲染结果见 [APPEARANCE](docs/APPEARANCE.md)。
 
@@ -67,6 +69,8 @@ container=$(docker create f3d-workspace-deb)
 docker cp "$container:/out/." dist/
 docker rm "$container"
 ```
+
+开发版的 Arch 与 DEB 安装包包含桌面入口及 freedesktop STEP/STP/SLDPRT/SLDASM 缩略图助手：文件管理器需支持缩略图并允许预览，不会修改用户默认应用。AppImage 仅携带 desktop 元数据，不附带缩略图集成，无需手工安装桌面文件。
 
 GitHub Actions 从同一份构建产物生成 DEB 和 AppImage。两个包分别在三套 Ubuntu 容器中通过基本安装与渲染检查后，发布工作流才会上传附件。历史包保存在 `dist/legacy/`，本轮产物和校验清单保存在 `dist/4.0.1-6/`。
 

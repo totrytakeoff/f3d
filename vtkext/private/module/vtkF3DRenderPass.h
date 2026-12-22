@@ -31,6 +31,8 @@ class vtkAbstractMapper;
 class vtkPolyData;
 class vtkMatrix4x4;
 class vtkProp;
+class vtkRenderer;
+struct vtkF3DInstancingState;
 
 class vtkF3DRenderPass : public vtkOpenGLRenderPass
 {
@@ -65,11 +67,13 @@ public:
 
 protected:
   vtkF3DRenderPass() = default;
-  ~vtkF3DRenderPass() override = default;
+  ~vtkF3DRenderPass() override;
 
   void ReleaseGraphicsResources(vtkWindow* w) override;
 
   void Initialize(const vtkRenderState* s);
+
+  void UpdateInstancing(vtkRenderer* renderer);
 
   void Blend(const vtkRenderState* s);
 
@@ -98,9 +102,12 @@ protected:
   std::vector<vtkProp*> BackgroundProps;
   std::vector<vtkProp*> MainOnTopProps;
   std::vector<vtkProp*> MainProps;
+  std::vector<vtkProp*> MainRenderProps;
+  bool UseInstancedMainProps = false;
   std::vector<vtkProp*> ReflectionProps;
 
   std::shared_ptr<vtkOpenGLQuadHelper> BlendQuadHelper;
+  std::unique_ptr<vtkF3DInstancingState> Instancing;
 
 private:
   void ReplaceMatCapShader(std::string& fragmentShader, vtkActor* actor, vtkPolyData* polyData);

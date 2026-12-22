@@ -1100,6 +1100,23 @@ interactor& interactor_impl::initCommands()
     command_documentation_t{ "measure_snap_center on|off",
       "snap picks near analytic circle edges to their circle centers" });
   this->addCommand(
+    "measure_snap_feature",
+    [this, measurementRenderer, check_args](const std::vector<std::string>& args)
+    {
+      check_args(args, 1, "measure_snap_feature");
+      if (args[0] != "on" && args[0] != "off")
+      {
+        throw std::invalid_argument("measure_snap_feature: on|off");
+      }
+      if (auto* ren = measurementRenderer())
+      {
+        ren->GetMeasurement().SnapFeature = args[0] == "on";
+      }
+      this->Internals->RenderRequested = true;
+    },
+    command_documentation_t{ "measure_snap_feature on|off",
+      "snap picks near analytic line and arc edges to endpoints, midpoints and edge points" });
+  this->addCommand(
     "bom_panel",
     [this, measurementRenderer](const std::vector<std::string>& args)
     {
@@ -1404,6 +1421,82 @@ interactor& interactor_impl::initCommands()
       this->Internals->RenderRequested = true;
     },
     command_documentation_t{ "clip_cap on|off", "enable or disable section caps" });
+
+  this->addCommand(
+    "clip_measure",
+    [measurementRenderer](const std::vector<std::string>& args)
+    {
+      if (args.size() > 1)
+      {
+        throw std::invalid_argument("clip_measure: 用法：clip_measure [1|2]");
+      }
+      int plane = 1;
+      if (args.size() == 1)
+      {
+        if (args[0] == "1")
+        {
+          plane = 1;
+        }
+        else if (args[0] == "2")
+        {
+          plane = 2;
+        }
+        else
+        {
+          throw std::invalid_argument("clip_measure: 用法：clip_measure [1|2]");
+        }
+      }
+      vtkF3DRenderer* ren = measurementRenderer();
+      if (!ren)
+      {
+        throw std::runtime_error("clip_measure: 没有可用的视图");
+      }
+      vtkF3DRenderer::SectionMeasurementResult result;
+      std::string error;
+      if (!ren->MeasureSectionProfile(plane, result, error))
+      {
+        throw std::runtime_error(
+          "clip_measure: " + (error.empty() ? std::string("无法测量截面") : error));
+      }
+      nlohmann::json json;
+      json["plane"] = result.Plane;
+      json["geometry_source"] = "display_mesh";
+      json["overlap_policy"] = "sum_per_instance";
+      json["complete"] = result.Complete;
+      json["partial"] = !result.Complete;
+      json["dual_plane_enabled"] = result.Plane2Enabled;
+      json["independent_full_section"] = true;
+      json["plane_origin_mm"] = std::vector<double>{ result.PlaneOriginMm[0],
+        result.PlaneOriginMm[1], result.PlaneOriginMm[2] };
+      json["plane_normal"] =
+        std::vector<double>{ result.PlaneNormal[0], result.PlaneNormal[1], result.PlaneNormal[2] };
+      json["instance_count"] = result.InstanceCount;
+      json["visible_instance_count"] = result.VisibleInstanceCount;
+      json["closed_loop_count"] = result.ClosedLoopCount;
+      json["area_mm2"] = result.AreaMm2;
+      json["perimeter_mm"] = result.PerimeterMm;
+      json["open_loop_components"] = result.OpenComponents;
+      json["nonmanifold_loop_components"] = result.NonManifoldComponents;
+      json["degenerate_loop_components"] = result.DegenerateComponents;
+      json["limit_reached"] = result.LimitReached;
+      json["loops"] = nlohmann::json::array();
+      for (const auto& loop : result.Loops)
+      {
+        nlohmann::json loopJson;
+        loopJson["instance_index"] = loop.InstanceIndex;
+        loopJson["area_mm2"] = loop.AreaMm2;
+        loopJson["perimeter_mm"] = loop.PerimeterMm;
+        loopJson["hole"] = loop.Hole;
+        loopJson["nesting_depth"] = loop.NestingDepth;
+        loopJson["point_count"] = loop.PointCount;
+        json["loops"].push_back(std::move(loopJson));
+      }
+      json["warnings"] = result.Warnings;
+      json["message"] = result.Message;
+      log::info(json.dump());
+    },
+    command_documentation_t{ "clip_measure [1|2]",
+      "measure closed section profile of clipping plane 1 or 2 in mm (display mesh)" });
 
   this->addCommand(
     "focus_selection",

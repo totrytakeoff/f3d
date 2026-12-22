@@ -10,6 +10,7 @@
 #include <vtkPolyData.h>
 #include <vtkTypeUInt64Array.h>
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -20,26 +21,38 @@
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
+#include <ElCLib.hxx>
 #include <GProp_GProps.hxx>
 #include <Standard_Failure.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Builder.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Solid.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Dir.hxx>
 #include <gp_Mat.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -211,6 +224,48 @@ bool AdaptiveSurfaceProperties(const TopoDS_Shape& shape, GProp_GProps& props)
   return std::isfinite(err) && err >= 0 && err <= 1e-6;
 }
 
+bool FinitePoint(const gp_Pnt& p)
+{
+  return std::isfinite(p.X()) && std::isfinite(p.Y()) && std::isfinite(p.Z());
+}
+
+enum class SnapCacheState
+{
+  NotBuilt,
+  Ready,
+  TooComplex,
+  Failed
+};
+
+struct SnapEdgeData
+{
+  enum class Type
+  {
+    Line,
+    Arc,
+    Circle
+  };
+  Type Kind = Type::Line;
+  gp_Pnt Start{};
+  gp_Pnt End{};
+  gp_Pnt Mid{};
+  bool HasVertices = false;
+  bool HasMid = false;
+  gp_Circ Circle{};
+  double First = 0.0;
+  double Last = 0.0;
+  bool FullCircle = false;
+};
+
+bool FiniteCircle(const gp_Circ& circle)
+{
+  const gp_Pnt& center = circle.Location();
+  const gp_Dir axis = circle.Axis().Direction();
+  const double radius = circle.Radius();
+  return FinitePoint(center) && std::isfinite(radius) && radius > 0.0 && std::isfinite(axis.X()) &&
+    std::isfinite(axis.Y()) && std::isfinite(axis.Z());
+}
+
 class vtkF3DOCCTShapeDistanceCommand : public vtkCommand
 {
 public:
@@ -226,6 +281,7 @@ public:
     this->LazyBrep = false;
     this->BrepAttempted = false;
     this->Brep.clear();
+    this->ResetSnapCache();
     std::copy(placement, placement + 16, this->Placement.begin());
   }
 
@@ -235,6 +291,7 @@ public:
     this->LazyBrep = true;
     this->BrepAttempted = false;
     this->Brep.assign(data, size);
+    this->ResetSnapCache();
     std::copy(placement, placement + 16, this->Placement.begin());
   }
 
@@ -282,6 +339,15 @@ public:
       this->MeasureMass(request);
       return;
     }
+    if (eventId == SnapCommandEventId)
+    {
+      auto& request = *static_cast<Request*>(callData);
+      request.Result = Status::UnsupportedData;
+      request.SnapResult = SnapKind::None;
+      request.SnapPosition = {};
+      this->Snap(request);
+      return;
+    }
     if (eventId != CommandEventId && eventId != InterferenceCommandEventId)
     {
       return;
@@ -315,6 +381,366 @@ protected:
   ~vtkF3DOCCTShapeDistanceCommand() override = default;
 
 private:
+  void ResetSnapCache()
+  {
+    this->SnapEdges.clear();
+    this->SnapCacheStatus = SnapCacheState::NotBuilt;
+  }
+
+  void BuildSnapCache()
+  {
+    this->SnapEdges.clear();
+    this->SnapCacheStatus = SnapCacheState::NotBuilt;
+    const TopoDS_Shape& shape = this->GetShape();
+    if (shape.IsNull())
+    {
+      this->SnapCacheStatus = SnapCacheState::Failed;
+      return;
+    }
+    try
+    {
+      TopTools_IndexedMapOfShape uniqueEdges;
+      for (TopExp_Explorer it(shape, TopAbs_EDGE); it.More(); it.Next())
+      {
+        const TopoDS_Shape& current = it.Current();
+        if (current.IsNull() || current.ShapeType() != TopAbs_EDGE || uniqueEdges.Contains(current))
+        {
+          continue;
+        }
+        if (uniqueEdges.Extent() >= static_cast<int>(MaxSnapEdges))
+        {
+          this->SnapEdges.clear();
+          this->SnapCacheStatus = SnapCacheState::TooComplex;
+          return;
+        }
+        uniqueEdges.Add(current);
+      }
+
+      TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+      TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+      const double twoPi = 2.0 * std::acos(-1.0);
+      for (int i = 1; i <= uniqueEdges.Extent(); ++i)
+      {
+        const TopoDS_Shape& shapeEdge = uniqueEdges(i);
+        if (shapeEdge.IsNull() || shapeEdge.ShapeType() != TopAbs_EDGE)
+        {
+          continue;
+        }
+        const TopoDS_Edge edge = TopoDS::Edge(shapeEdge);
+        if (BRep_Tool::Degenerated(edge))
+        {
+          continue;
+        }
+        bool seam = false;
+        if (edgeFaces.Contains(edge))
+        {
+          const TopTools_ListOfShape& faces = edgeFaces.FindFromKey(edge);
+          for (TopTools_ListIteratorOfListOfShape fit(faces); fit.More(); fit.Next())
+          {
+            const TopoDS_Shape& faceShape = fit.Value();
+            if (!faceShape.IsNull() && faceShape.ShapeType() == TopAbs_FACE &&
+              BRep_Tool::IsClosed(edge, TopoDS::Face(faceShape)))
+            {
+              seam = true;
+              break;
+            }
+          }
+        }
+        if (seam)
+        {
+          continue;
+        }
+        try
+        {
+          BRepAdaptor_Curve curve(edge);
+          const GeomAbs_CurveType type = curve.GetType();
+          const double first = curve.FirstParameter();
+          const double last = curve.LastParameter();
+          if (!std::isfinite(first) || !std::isfinite(last) || !(last > first))
+          {
+            continue;
+          }
+          const double span = last - first;
+          if (!std::isfinite(span) || !(span > 1e-12))
+          {
+            continue;
+          }
+          if (type == GeomAbs_Line)
+          {
+            const gp_Pnt start = curve.Value(first);
+            const gp_Pnt end = curve.Value(last);
+            const gp_Pnt mid = curve.Value(first + span * 0.5);
+            if (!FinitePoint(start) || !FinitePoint(end) || !FinitePoint(mid) ||
+              !(start.Distance(end) > 1e-12))
+            {
+              continue;
+            }
+            SnapEdgeData data;
+            data.Kind = SnapEdgeData::Type::Line;
+            data.Start = start;
+            data.End = end;
+            data.Mid = mid;
+            data.HasVertices = true;
+            data.HasMid = true;
+            data.First = first;
+            data.Last = last;
+            this->SnapEdges.push_back(data);
+          }
+          else if (type == GeomAbs_Circle)
+          {
+            const gp_Circ circle = curve.Circle();
+            if (!FiniteCircle(circle) || !(span <= twoPi + 1e-9))
+            {
+              continue;
+            }
+            SnapEdgeData data;
+            data.Circle = circle;
+            data.First = first;
+            data.Last = last;
+            if (std::abs(span - twoPi) <= 1e-9)
+            {
+              data.Kind = SnapEdgeData::Type::Circle;
+              data.FullCircle = true;
+            }
+            else
+            {
+              const gp_Pnt start = curve.Value(first);
+              const gp_Pnt end = curve.Value(last);
+              const gp_Pnt mid = curve.Value(first + span * 0.5);
+              if (!FinitePoint(start) || !FinitePoint(end) || !FinitePoint(mid) ||
+                !(start.Distance(end) > 1e-12))
+              {
+                continue;
+              }
+              data.Kind = SnapEdgeData::Type::Arc;
+              data.Start = start;
+              data.End = end;
+              data.Mid = mid;
+              data.HasVertices = true;
+              data.HasMid = true;
+            }
+            this->SnapEdges.push_back(data);
+          }
+        }
+        catch (const Standard_Failure&)
+        {
+          continue;
+        }
+        catch (...)
+        {
+          continue;
+        }
+      }
+      this->SnapCacheStatus = SnapCacheState::Ready;
+    }
+    catch (const Standard_Failure&)
+    {
+      this->SnapEdges.clear();
+      this->SnapCacheStatus = SnapCacheState::Failed;
+    }
+    catch (...)
+    {
+      this->SnapEdges.clear();
+      this->SnapCacheStatus = SnapCacheState::Failed;
+    }
+  }
+
+  void Snap(Request& request)
+  {
+    request.SnapResult = SnapKind::None;
+    request.SnapPosition = {};
+    if (!std::isfinite(request.SnapPoint[0]) || !std::isfinite(request.SnapPoint[1]) ||
+      !std::isfinite(request.SnapPoint[2]) || !std::isfinite(request.SnapRadius) ||
+      !(request.SnapRadius > 0.0))
+    {
+      request.Result = Status::UnsupportedData;
+      return;
+    }
+    const TopoDS_Shape& shape = this->GetShape();
+    if (shape.IsNull())
+    {
+      request.Result = Status::NoShape;
+      return;
+    }
+    std::array<double, 16> matrix;
+    if (!Combine(request.ActorMatrixA, this->Placement, matrix) || !IsRigid(matrix))
+    {
+      request.Result = Status::UnsupportedTransform;
+      return;
+    }
+    request.Result = Status::ComputationFailed;
+    try
+    {
+      if (this->SnapCacheStatus == SnapCacheState::NotBuilt)
+      {
+        this->BuildSnapCache();
+      }
+      if (this->SnapCacheStatus == SnapCacheState::TooComplex)
+      {
+        request.Result = Status::ComplexityExceeded;
+        return;
+      }
+      if (this->SnapCacheStatus != SnapCacheState::Ready)
+      {
+        return;
+      }
+      gp_Trsf trsf;
+      trsf.SetValues(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5], matrix[6],
+        matrix[7], matrix[8], matrix[9], matrix[10], matrix[11]);
+      const gp_Trsf inverse = trsf.Inverted();
+      const gp_Pnt query = gp_Pnt(request.SnapPoint[0], request.SnapPoint[1], request.SnapPoint[2])
+                             .Transformed(inverse);
+      if (!FinitePoint(query))
+      {
+        return;
+      }
+      const double radius = request.SnapRadius;
+      const double radius2 = radius * radius;
+      if (!std::isfinite(radius2))
+      {
+        return;
+      }
+      struct Candidate
+      {
+        bool Valid = false;
+        double Dist2 = std::numeric_limits<double>::infinity();
+        gp_Pnt Point{};
+        SnapKind Kind = SnapKind::None;
+      };
+      Candidate vertexCandidate, midpointCandidate, edgeCandidate;
+      auto consider = [&](Candidate& best, const gp_Pnt& point, SnapKind kind)
+      {
+        if (!FinitePoint(point))
+        {
+          return;
+        }
+        const double dx = point.X() - query.X();
+        const double dy = point.Y() - query.Y();
+        const double dz = point.Z() - query.Z();
+        const double dist2 = dx * dx + dy * dy + dz * dz;
+        if (!std::isfinite(dist2) || dist2 > radius2)
+        {
+          return;
+        }
+        if (!best.Valid || dist2 < best.Dist2)
+        {
+          best.Valid = true;
+          best.Dist2 = dist2;
+          best.Point = point;
+          best.Kind = kind;
+        }
+      };
+
+      const double twoPi = 2.0 * std::acos(-1.0);
+      const double paramTolerance = 1e-9;
+      for (const SnapEdgeData& data : this->SnapEdges)
+      {
+        if (data.HasVertices)
+        {
+          consider(vertexCandidate, data.Start, SnapKind::Vertex);
+          consider(vertexCandidate, data.End, SnapKind::Vertex);
+        }
+        if (data.HasMid)
+        {
+          consider(midpointCandidate, data.Mid, SnapKind::Midpoint);
+        }
+        if (data.Kind == SnapEdgeData::Type::Line)
+        {
+          const double sx = data.Start.X(), sy = data.Start.Y(), sz = data.Start.Z();
+          const double abx = data.End.X() - sx;
+          const double aby = data.End.Y() - sy;
+          const double abz = data.End.Z() - sz;
+          const double ab2 = abx * abx + aby * aby + abz * abz;
+          if (!(ab2 > 0.0) || !std::isfinite(ab2))
+          {
+            continue;
+          }
+          double t =
+            ((query.X() - sx) * abx + (query.Y() - sy) * aby + (query.Z() - sz) * abz) / ab2;
+          t = std::clamp(t, 0.0, 1.0);
+          const gp_Pnt projected(sx + abx * t, sy + aby * t, sz + abz * t);
+          consider(edgeCandidate, projected, SnapKind::Line);
+        }
+        else
+        {
+          const gp_Circ& circle = data.Circle;
+          const gp_Pnt center = circle.Location();
+          const gp_Dir axis = circle.Axis().Direction();
+          const double qx = query.X() - center.X();
+          const double qy = query.Y() - center.Y();
+          const double qz = query.Z() - center.Z();
+          const double along = qx * axis.X() + qy * axis.Y() + qz * axis.Z();
+          const double rx = qx - along * axis.X();
+          const double ry = qy - along * axis.Y();
+          const double rz = qz - along * axis.Z();
+          const double radial2 = rx * rx + ry * ry + rz * rz;
+          const double circleRadius = circle.Radius();
+          const double minRadial2 = std::max(1e-24, circleRadius * circleRadius * 1e-24);
+          if (!std::isfinite(radial2) || !(radial2 > minRadial2))
+          {
+            continue;
+          }
+          const double scale = circleRadius / std::sqrt(radial2);
+          const gp_Pnt projected(
+            center.X() + rx * scale, center.Y() + ry * scale, center.Z() + rz * scale);
+          if (!FinitePoint(projected))
+          {
+            continue;
+          }
+          if (!data.FullCircle)
+          {
+            const double u = ElCLib::Parameter(circle, projected);
+            if (!std::isfinite(u))
+            {
+              continue;
+            }
+            const double k = std::floor((u - data.First) / twoPi);
+            double t = u - k * twoPi;
+            if (t < data.First - paramTolerance)
+            {
+              t += twoPi;
+            }
+            if (t < data.First - paramTolerance || t > data.Last + paramTolerance)
+            {
+              continue;
+            }
+          }
+          consider(edgeCandidate, projected, SnapKind::Arc);
+        }
+      }
+
+      const Candidate* chosen = vertexCandidate.Valid ? &vertexCandidate
+        : midpointCandidate.Valid                     ? &midpointCandidate
+        : edgeCandidate.Valid                         ? &edgeCandidate
+                                                      : nullptr;
+      if (!chosen)
+      {
+        request.Result = Status::Ok;
+        return;
+      }
+      const gp_Pnt world = chosen->Point.Transformed(trsf);
+      if (!FinitePoint(world))
+      {
+        return;
+      }
+      request.SnapPosition = { world.X(), world.Y(), world.Z() };
+      request.SnapResult = chosen->Kind;
+      request.Result = Status::Ok;
+    }
+    catch (const Standard_Failure&)
+    {
+      request.SnapResult = SnapKind::None;
+      request.SnapPosition = {};
+      request.Result = Status::ComputationFailed;
+    }
+    catch (...)
+    {
+      request.SnapResult = SnapKind::None;
+      request.SnapPosition = {};
+      request.Result = Status::ComputationFailed;
+    }
+  }
+
   void MeasureMass(Request& request) const
   {
     request.VolumeA = 0.0;
@@ -663,6 +1089,8 @@ private:
   mutable bool BrepAttempted = false;
   mutable std::string Brep;
   std::array<double, 16> Placement{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+  std::vector<SnapEdgeData> SnapEdges;
+  SnapCacheState SnapCacheStatus = SnapCacheState::NotBuilt;
 };
 }
 

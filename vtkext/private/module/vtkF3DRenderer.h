@@ -294,6 +294,71 @@ public:
    */
   bool ComputeInterference(InterferenceResult& result, std::string& error);
 
+  struct SectionLoopMeasurement
+  {
+    int InstanceIndex = 0;
+    double AreaMm2 = 0.0;
+    double PerimeterMm = 0.0;
+    bool Hole = false;
+    int NestingDepth = 0;
+    int PointCount = 0;
+  };
+
+  struct SectionMeasurementResult
+  {
+    bool Valid = false;
+    bool Complete = false;
+    int Plane = 1;
+    bool Plane2Enabled = false;
+    int InstanceCount = 0;
+    int VisibleInstanceCount = 0;
+    int ClosedLoopCount = 0;
+    double AreaMm2 = 0.0;
+    double PerimeterMm = 0.0;
+    std::array<double, 3> PlaneOriginMm{};
+    std::array<double, 3> PlaneNormal{};
+    int OpenComponents = 0;
+    int NonManifoldComponents = 0;
+    int DegenerateComponents = 0;
+    bool LimitReached = false;
+    std::vector<SectionLoopMeasurement> Loops;
+    std::vector<std::string> Warnings;
+    std::string Message;
+  };
+
+  struct SectionMeasurementSignature
+  {
+    struct Instance
+    {
+      vtkActor* Actor = nullptr;
+      vtkPolyData* Data = nullptr;
+      unsigned long long DataMTime = 0;
+      std::array<double, 16> Matrix{};
+      bool operator==(const Instance&) const = default;
+    };
+    int Plane = 1;
+    bool ClipEnabled = false;
+    bool Plane2Enabled = false;
+    bool BoundsValid = false;
+    const void* Importer = nullptr;
+    unsigned long long ModelRevision = 0;
+    int InputUnit = 0;
+    std::array<double, 3> Origin{};
+    std::array<double, 3> Normal{};
+    std::vector<Instance> Instances;
+    bool operator==(const SectionMeasurementSignature&) const = default;
+  };
+
+  /**
+   * Measure closed section loops of clipping plane 1 or 2 from visible display
+   * mesh instances in world coordinates. Results are converted to mm / mm².
+   * In dual-plane mode the requested plane is measured as a full section and
+   * is not clipped by the other plane. Overlapping instances are added separately.
+   * Computed on demand only.
+   */
+  bool MeasureSectionProfile(int planeIndex, SectionMeasurementResult& result, std::string& error);
+  SectionMeasurementSignature GetSectionMeasurementSignature(int planeIndex);
+
   bool GetAutoColorByPart() const;
   void SetAutoColorByPart(bool enabled);
 

@@ -17,6 +17,7 @@
 #include <vtkIdList.h>
 #include <vtkMatrix4x4.h>
 #include <vtkNew.h>
+#include <vtkPlane.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
@@ -272,6 +273,22 @@ bool FindOCCTShapeCommand(vtkPolyData* data, vtkTypeUInt64Array*& marker, vtkCom
   }
   command = marker->GetCommand(shortTag);
   return command && command->IsA(F3DOCCTDistanceProtocol::CommandClassName);
+}
+const char* SnapFeatureKindName(F3DOCCTDistanceProtocol::SnapKind kind)
+{
+  switch (kind)
+  {
+    case F3DOCCTDistanceProtocol::SnapKind::Vertex:
+      return "解析端点";
+    case F3DOCCTDistanceProtocol::SnapKind::Midpoint:
+      return "解析中点";
+    case F3DOCCTDistanceProtocol::SnapKind::Line:
+      return "解析直线";
+    case F3DOCCTDistanceProtocol::SnapKind::Arc:
+      return "解析圆弧";
+    default:
+      return nullptr;
+  }
 }
 const char* OCCTFallbackReason(F3DOCCTDistanceProtocol::Status status)
 {
@@ -696,7 +713,64 @@ bool vtkF3DRenderer::PickMeasurement(int x, int y)
       }
     }
   }
-  if (!centerSnapped && state.SnapVertices &&
+  // A visible hit may be within the snap radius of a feature hidden by the section.
+  auto retained = [this](const Vec& point)
+  {
+    auto inside = [&point](vtkPlane* plane)
+    {
+      return plane->EvaluateFunction(point[0], point[1], point[2]) >=
+        -F3DOCCTDistanceProtocol::Tolerance;
+    };
+    return !this->Clip.Enabled ||
+      (inside(this->ClipPlane) && (!this->Clip.Plane2Enabled || inside(this->ClipPlane2)));
+  };
+  bool featureSnapped = false;
+  if (!centerSnapped && state.SnapFeature &&
+    (state.Tool == Mode::Distance || state.Tool == Mode::Angle || state.Tool == Mode::Circle ||
+      snapForPointToPlane))
+  {
+    if (auto* geometry = this->Measurement->GetGeometry(actor, false))
+    {
+      vtkTypeUInt64Array* marker = nullptr;
+      vtkCommand* command = nullptr;
+      if (FindOCCTShapeCommand(geometry->Data.GetPointer(), marker, command))
+      {
+        const double snapRadius = WorldLengthAtPixel(this, sample.Position, 8);
+        if (snapRadius > 0)
+        {
+          F3DOCCTDistanceProtocol::Request request;
+          request.ActorMatrixA = geometry->Matrix;
+          request.SnapPoint = sample.Position;
+          request.SnapRadius = snapRadius;
+          command->Execute(marker, F3DOCCTDistanceProtocol::SnapCommandEventId, &request);
+          if (request.Result == F3DOCCTDistanceProtocol::Status::Ok &&
+            request.SnapResult != F3DOCCTDistanceProtocol::SnapKind::None)
+          {
+            const Vec snapped{ request.SnapPosition[0], request.SnapPosition[1],
+              request.SnapPosition[2] };
+            const double worldDistance = Norm(Sub(snapped, sample.Position));
+            const Vec display = ProjectMeasurementPoint(this, snapped);
+            const double dx = display[0] - x;
+            const double dy = display[1] - y;
+            if (std::isfinite(snapped[0]) && std::isfinite(snapped[1]) &&
+              std::isfinite(snapped[2]) && std::isfinite(worldDistance) &&
+              worldDistance <= snapRadius * (1.0 + 1e-6) + 1e-9 && std::isfinite(display[0]) &&
+              std::isfinite(display[1]) && std::isfinite(display[2]) && display[2] >= 0.0 &&
+              display[2] <= 1.0 && dx * dx + dy * dy <= 8.0 * 8.0 && retained(snapped))
+            {
+              if (const char* kind = SnapFeatureKindName(request.SnapResult))
+              {
+                sample.Position = snapped;
+                sample.Kind = kind;
+                featureSnapped = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if (!centerSnapped && !featureSnapped && state.SnapVertices &&
     (state.Tool == Mode::Distance || state.Tool == Mode::Angle || state.Tool == Mode::Circle ||
       snapForPointToPlane) &&
     cell)
@@ -708,7 +782,7 @@ bool vtkF3DRenderer::PickMeasurement(int x, int y)
       const Vec display = ProjectMeasurementPoint(this, world);
       const double distance =
         (display[0] - x) * (display[0] - x) + (display[1] - y) * (display[1] - y);
-      if (display[2] >= 0 && display[2] <= 1 && distance <= best)
+      if (display[2] >= 0 && display[2] <= 1 && distance <= best && retained(world))
       {
         best = distance;
         sample.Position = world;

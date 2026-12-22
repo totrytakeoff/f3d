@@ -576,6 +576,17 @@ struct vtkF3DImguiActor::Internals
   std::string ClipboardText;
   bool ScrollToSelection = false;
   bool SelectionFromTree = false;
+
+  struct SectionMeasurementViewState
+  {
+    int Plane = 1;
+    bool Attempted = false;
+    bool HasResult = false;
+    vtkF3DRenderer::SectionMeasurementResult Result;
+    std::string Error;
+    vtkF3DRenderer::SectionMeasurementSignature Signature;
+  };
+  SectionMeasurementViewState SectionMeasurement;
 };
 
 namespace
@@ -935,8 +946,8 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
   auto signature = [&]()
   {
     return std::tuple(state.Active, state.PanelVisible, state.Tool, state.SnapVertices,
-      state.SnapCenter, state.ReplacePoint, state.Decimals, state.InputUnit, state.OutputUnit,
-      state.History.size(), state.Report());
+      state.SnapCenter, state.SnapFeature, state.ReplacePoint, state.Decimals, state.InputUnit,
+      state.OutputUnit, state.History.size(), state.Report());
   };
   const auto before = signature();
   const auto* viewport = ImGui::GetMainViewport();
@@ -1090,6 +1101,11 @@ void vtkF3DImguiActor::RenderMeasurement(vtkOpenGLRenderWindow* renWin)
     {
       ImGui::SetTooltip(
         "靠近可见完整圆边点选时取解析圆心；仅两点距离、三点夹角、三点定圆和点到面第一个取点");
+    }
+    ImGui::Checkbox("吸附解析边与端点", &state.SnapFeature);
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("仅支持带实体的直线和圆弧，优先端点、中点，再取边上点，圆心吸附优先");
     }
     ImGui::EndDisabled();
     const char* units = "未知／模型单位\0mm\0cm\0m\0in\0";
@@ -1512,6 +1528,108 @@ void vtkF3DImguiActor::RenderClip(vtkOpenGLRenderWindow* renWin)
         state.Plane2Offset = p2Off;
         ren->UpdateClipping();
         changed = true;
+      }
+    }
+
+    ImGui::Separator();
+    ImGui::TextUnformatted("截面轮廓测量");
+    auto& sectionState = this->Pimpl->SectionMeasurement;
+    if (!state.Plane2Enabled && sectionState.Plane != 1)
+    {
+      sectionState = {};
+      sectionState.Plane = 1;
+    }
+    if (state.Plane2Enabled)
+    {
+      if (ImGui::RadioButton("剖面 1##section_plane1", sectionState.Plane == 1))
+      {
+        if (sectionState.Plane != 1)
+        {
+          sectionState = {};
+          sectionState.Plane = 1;
+        }
+      }
+      ImGui::SameLine();
+      if (ImGui::RadioButton("剖面 2##section_plane2", sectionState.Plane == 2))
+      {
+        if (sectionState.Plane != 2)
+        {
+          sectionState = {};
+          sectionState.Plane = 2;
+        }
+      }
+    }
+    if (sectionState.Attempted)
+    {
+      const auto currentSignature = ren->GetSectionMeasurementSignature(sectionState.Plane);
+      if (!(currentSignature == sectionState.Signature))
+      {
+        const int keepPlane = sectionState.Plane;
+        sectionState = {};
+        sectionState.Plane = keepPlane;
+      }
+    }
+    if (ImGui::Button("测量截面"))
+    {
+      sectionState.Result = {};
+      sectionState.Error.clear();
+      sectionState.HasResult = false;
+      sectionState.Attempted = true;
+      if (ren->MeasureSectionProfile(sectionState.Plane, sectionState.Result, sectionState.Error))
+      {
+        sectionState.HasResult = true;
+      }
+      sectionState.Signature = ren->GetSectionMeasurementSignature(sectionState.Plane);
+    }
+    if (ImGui::IsItemHovered())
+    {
+      ImGui::SetTooltip("按当前剖面计算可见显示网格的闭合截面轮廓，仅点击时计算");
+    }
+    ImGui::TextWrapped("来源：可见显示网格；重叠按实例相加；双平面不互裁");
+    if (!sectionState.Error.empty())
+    {
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.35f, 1.0f));
+      ImGui::TextWrapped("%s", sectionState.Error.c_str());
+      ImGui::PopStyleColor();
+    }
+    if (sectionState.HasResult && sectionState.Result.Valid)
+    {
+      const auto& result = sectionState.Result;
+      if (result.Complete)
+      {
+        ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.55f, 1.0f), "完整截面（剖面 %d）", result.Plane);
+      }
+      else
+      {
+        ImGui::TextColored(
+          ImVec4(1.0f, 0.72f, 0.25f, 1.0f), "部分结果（不完整，剖面 %d）", result.Plane);
+      }
+      ImGui::Text("实例数：%d（可见 %d）　闭环：%d", result.InstanceCount,
+        result.VisibleInstanceCount, result.ClosedLoopCount);
+      ImGui::Text("净面积：%.6f mm²", result.AreaMm2);
+      ImGui::Text("总周长（含内孔）：%.6f mm", result.PerimeterMm);
+      if (result.Plane2Enabled)
+      {
+        ImGui::TextDisabled("双平面：分别测量所选剖面的完整截面，不受另一剖面裁剪");
+      }
+      for (const auto& warning : result.Warnings)
+      {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.62f, 0.28f, 1.0f));
+        ImGui::TextWrapped("%s", warning.c_str());
+        ImGui::PopStyleColor();
+      }
+      if (ImGui::CollapsingHeader("逐环结果"))
+      {
+        ImGui::BeginChild(
+          "##SectionLoops", ImVec2(0.0f, 180.0f), false, ImGuiWindowFlags_NoSavedSettings);
+        for (std::size_t i = 0; i < result.Loops.size(); ++i)
+        {
+          const auto& loop = result.Loops[i];
+          ImGui::Text("%zu. 实例 %d  %s  ·  嵌套 %d  ·  %d 点", i + 1, loop.InstanceIndex + 1,
+            loop.Hole ? "内孔" : "外环", loop.NestingDepth, loop.PointCount);
+          ImGui::Text("    面积 %.4f mm²    周长 %.4f mm", loop.AreaMm2, loop.PerimeterMm);
+        }
+        ImGui::EndChild();
       }
     }
 

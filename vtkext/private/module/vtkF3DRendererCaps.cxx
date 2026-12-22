@@ -5,7 +5,6 @@
 #include <vtkActor.h>
 #include <vtkActorCollection.h>
 #include <vtkCellArray.h>
-#include <vtkCleanPolyData.h>
 #include <vtkContourTriangulator.h>
 #include <vtkCutter.h>
 #include <vtkMatrix4x4.h>
@@ -15,6 +14,7 @@
 #include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
+#include <vtkStaticCleanPolyData.h>
 
 #include <algorithm>
 #include <array>
@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <limits>
 #include <set>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -246,9 +247,17 @@ bool PointInPolygon(
   return inside;
 }
 
+struct LoopExtractionDiagnostics
+{
+  int SkippedComponents = 0;
+  int OpenComponents = 0;
+  int NonManifoldComponents = 0;
+  int DegenerateComponents = 0;
+};
+
 void AppendLoopsFromInstance(const ClipInstance& instance, const double origin[3],
   const double normal[3], const double u[3], const double v[3], const double weldTolerance,
-  std::vector<Loop2D>& loops, bool& limitReached)
+  std::vector<Loop2D>& loops, bool& limitReached, LoopExtractionDiagnostics* diagnostics = nullptr)
 {
   vtkNew<vtkPoints> worldPoints;
   worldPoints->SetDataTypeToDouble();
@@ -280,9 +289,8 @@ void AppendLoopsFromInstance(const ClipInstance& instance, const double origin[3
     return;
   }
 
-  vtkNew<vtkCleanPolyData> clean;
+  vtkNew<vtkStaticCleanPolyData> clean;
   clean->SetInputData(cut);
-  clean->PointMergingOn();
   clean->SetToleranceIsAbsolute(true);
   clean->SetAbsoluteTolerance(weldTolerance);
   clean->ConvertLinesToPointsOff();
@@ -325,6 +333,11 @@ void AppendLoopsFromInstance(const ClipInstance& instance, const double origin[3
   }
   if (edges.size() < 3)
   {
+    if (diagnostics)
+    {
+      ++diagnostics->SkippedComponents;
+      ++diagnostics->OpenComponents;
+    }
     return;
   }
 
@@ -378,17 +391,38 @@ void AppendLoopsFromInstance(const ClipInstance& instance, const double origin[3
     }
 
     bool closed = componentEdges.size() >= 3;
+    bool componentOpen = componentEdges.size() < 3;
+    bool componentNonManifold = false;
     for (vtkIdType v : componentVertices)
     {
       auto it = adjacency.find(v);
       if (it == adjacency.end() || it->second.size() != 2)
       {
         closed = false;
-        break;
+        if (it == adjacency.end() || it->second.size() < 2)
+        {
+          componentOpen = true;
+        }
+        else
+        {
+          componentNonManifold = true;
+        }
       }
     }
     if (!closed)
     {
+      if (diagnostics)
+      {
+        ++diagnostics->SkippedComponents;
+        if (componentNonManifold)
+        {
+          ++diagnostics->NonManifoldComponents;
+        }
+        if (componentOpen || !componentNonManifold)
+        {
+          ++diagnostics->OpenComponents;
+        }
+      }
       ++componentId;
       continue;
     }
@@ -434,6 +468,11 @@ void AppendLoopsFromInstance(const ClipInstance& instance, const double origin[3
     if (!traceOk || currentVertex != startVertex || loopIds.size() < 3 ||
       usedEdges.size() != componentEdges.size())
     {
+      if (diagnostics)
+      {
+        ++diagnostics->SkippedComponents;
+        ++diagnostics->NonManifoldComponents;
+      }
       ++componentId;
       continue;
     }
@@ -476,6 +515,11 @@ void AppendLoopsFromInstance(const ClipInstance& instance, const double origin[3
     }
     if (loop.Points.size() < 3)
     {
+      if (diagnostics)
+      {
+        ++diagnostics->SkippedComponents;
+        ++diagnostics->DegenerateComponents;
+      }
       ++componentId;
       continue;
     }
@@ -484,6 +528,11 @@ void AppendLoopsFromInstance(const ClipInstance& instance, const double origin[3
     const double diag2 = std::sqrt(extentX * extentX + extentY * extentY);
     if (!(diag2 > 1e-12))
     {
+      if (diagnostics)
+      {
+        ++diagnostics->SkippedComponents;
+        ++diagnostics->DegenerateComponents;
+      }
       ++componentId;
       continue;
     }
@@ -497,6 +546,11 @@ void AppendLoopsFromInstance(const ClipInstance& instance, const double origin[3
     area *= 0.5;
     if (std::abs(area) < 1e-12 * diag2 * diag2)
     {
+      if (diagnostics)
+      {
+        ++diagnostics->SkippedComponents;
+        ++diagnostics->DegenerateComponents;
+      }
       ++componentId;
       continue;
     }
@@ -508,6 +562,37 @@ void AppendLoopsFromInstance(const ClipInstance& instance, const double origin[3
     loops.push_back(std::move(loop));
     ++componentId;
   }
+}
+
+std::vector<int> ComputeNestingDepths(const std::vector<Loop2D>& loops)
+{
+  const std::size_t loopCount = loops.size();
+  std::vector<int> depths(loopCount, 0);
+  if (loopCount <= 1 || loopCount > MaxCapContainedTests)
+  {
+    return depths;
+  }
+  for (std::size_t i = 0; i < loopCount; ++i)
+  {
+    const auto& testPoint = loops[i].Points.front();
+    for (std::size_t j = 0; j < loopCount; ++j)
+    {
+      if (i == j || std::abs(loops[j].Area) <= std::abs(loops[i].Area))
+      {
+        continue;
+      }
+      if (testPoint[0] < loops[j].MinX || testPoint[0] > loops[j].MaxX ||
+        testPoint[1] < loops[j].MinY || testPoint[1] > loops[j].MaxY)
+      {
+        continue;
+      }
+      if (PointInPolygon(testPoint, loops[j].Points))
+      {
+        ++depths[i];
+      }
+    }
+  }
+  return depths;
 }
 
 vtkSmartPointer<vtkPolyData> BuildCapForPlane(
@@ -523,31 +608,7 @@ vtkSmartPointer<vtkPolyData> BuildCapForPlane(
   auto triangulateLoops = [&](const std::vector<Loop2D>& loops) -> vtkSmartPointer<vtkPolyData>
   {
     const std::size_t loopCount = loops.size();
-    std::vector<int> depths(loopCount, 0);
-    const bool checksContainment = loopCount <= MaxCapContainedTests;
-    if (checksContainment && loopCount > 1)
-    {
-      for (std::size_t i = 0; i < loopCount; ++i)
-      {
-        const auto& testPoint = loops[i].Points.front();
-        for (std::size_t j = 0; j < loopCount; ++j)
-        {
-          if (i == j || std::abs(loops[j].Area) <= std::abs(loops[i].Area))
-          {
-            continue;
-          }
-          if (testPoint[0] < loops[j].MinX || testPoint[0] > loops[j].MaxX ||
-            testPoint[1] < loops[j].MinY || testPoint[1] > loops[j].MaxY)
-          {
-            continue;
-          }
-          if (PointInPolygon(testPoint, loops[j].Points))
-          {
-            ++depths[i];
-          }
-        }
-      }
-    }
+    const std::vector<int> depths = ComputeNestingDepths(loops);
 
     std::size_t totalPoints = 0;
     for (const auto& loop : loops)
@@ -732,6 +793,19 @@ vtkSmartPointer<vtkPolyData> BuildCapForPlane(
   result->SetPolys(outputPolys);
   return result;
 }
+
+double LoopPerimeter(const Loop2D& loop)
+{
+  const auto& points = loop.Points;
+  double perimeter = 0.0;
+  for (std::size_t i = 0; i < points.size(); ++i)
+  {
+    const auto& a = points[i];
+    const auto& b = points[(i + 1) % points.size()];
+    perimeter += std::hypot(b[0] - a[0], b[1] - a[1]);
+  }
+  return perimeter;
+}
 }
 
 //----------------------------------------------------------------------------
@@ -880,4 +954,296 @@ void vtkF3DRenderer::UpdateClipCaps()
 
   applyCap(this->ClipCapActor1, cap1, this->ClipCapPlanes1);
   applyCap(this->ClipCapActor2, cap2, this->ClipCapPlanes2);
+}
+
+//----------------------------------------------------------------------------
+bool vtkF3DRenderer::MeasureSectionProfile(
+  int planeIndex, SectionMeasurementResult& result, std::string& error)
+{
+  result = {};
+  result.Plane = planeIndex;
+  error.clear();
+  auto fail = [&](const std::string& message)
+  {
+    result = {};
+    result.Plane = planeIndex;
+    result.Message = message;
+    error = message;
+    return false;
+  };
+
+  if (planeIndex != 1 && planeIndex != 2)
+  {
+    return fail("剖面编号必须为 1 或 2");
+  }
+  if (!this->Clip.Enabled)
+  {
+    return fail("剖切未启用，请先启用剖切后再测量截面");
+  }
+  if (!this->Importer)
+  {
+    return fail("没有可用的模型，无法测量截面");
+  }
+  if (!this->Clip.BoundsValid)
+  {
+    return fail("剖面尚未初始化（模型没有有效包围盒）");
+  }
+  const bool plane2 = planeIndex == 2;
+  result.Plane2Enabled = this->Clip.Plane2Enabled;
+  if (plane2 && !this->Clip.Plane2Enabled)
+  {
+    return fail("第二剖面未启用，无法测量剖面 2");
+  }
+
+  vtkPlane* clipPlane = plane2 ? this->ClipPlane2.GetPointer() : this->ClipPlane.GetPointer();
+  if (!clipPlane)
+  {
+    return fail("剖切平面不可用");
+  }
+  const double* rawOrigin = clipPlane->GetOrigin();
+  const double* rawNormal = clipPlane->GetNormal();
+  if (!rawOrigin || !rawNormal || !std::isfinite(rawOrigin[0]) || !std::isfinite(rawOrigin[1]) ||
+    !std::isfinite(rawOrigin[2]) || !std::isfinite(rawNormal[0]) || !std::isfinite(rawNormal[1]) ||
+    !std::isfinite(rawNormal[2]))
+  {
+    return fail("剖切平面参数无效");
+  }
+  double normal[3], u[3], v[3];
+  if (!MakePlaneBasis(rawNormal, normal, u, v))
+  {
+    return fail("剖切平面法向无效");
+  }
+  const double origin[3] = { rawOrigin[0], rawOrigin[1], rawOrigin[2] };
+
+  this->EnsureMeasurementUnit();
+  const F3DMeasurementTools::Unit inputUnit = this->GetMeasurement().InputUnit;
+  if (inputUnit == F3DMeasurementTools::Unit::Unknown)
+  {
+    return fail("输入单位未知，请按 D 打开测量面板，在“输入单位”中选择模型单位"
+                "（如 mm；也可用 measure_units mm）");
+  }
+  const double unitToMm = F3DMeasurementTools::MillimetersPerUnit(inputUnit);
+  if (!(std::isfinite(unitToMm) && unitToMm > 0.0))
+  {
+    return fail("输入单位无效，请按 D 打开测量面板重新选择模型单位（或使用 measure_units mm）");
+  }
+
+  std::vector<ClipInstance> instances;
+  GatherVisibleInstances(this->Importer, instances);
+  result.VisibleInstanceCount = static_cast<int>(instances.size());
+  if (instances.empty())
+  {
+    return fail("没有可见模型实例可测量截面");
+  }
+
+  result.PlaneOriginMm = { origin[0] * unitToMm, origin[1] * unitToMm, origin[2] * unitToMm };
+  result.PlaneNormal = { normal[0], normal[1], normal[2] };
+
+  std::size_t processedCells = 0;
+  std::size_t totalPoints = 0;
+  int contributingIndex = 0;
+
+  for (std::size_t instancePos = 0; instancePos < instances.size(); ++instancePos)
+  {
+    const ClipInstance& instance = instances[instancePos];
+    if (!instance.Actor || !instance.Data)
+    {
+      continue;
+    }
+    double bounds[6];
+    instance.Actor->GetBounds(bounds);
+    if (!PlaneIntersectsBounds(origin, normal, bounds))
+    {
+      continue;
+    }
+    const vtkIdType cells = instance.Data->GetNumberOfCells();
+    if (cells <= 0)
+    {
+      continue;
+    }
+    if (processedCells + static_cast<std::size_t>(cells) >
+      static_cast<std::size_t>(MaxCapSourceCells))
+    {
+      result.LimitReached = true;
+      result.Warnings.push_back("超过源单元数量上限，结果不完整，已停止处理后续实例");
+      break;
+    }
+    processedCells += static_cast<std::size_t>(cells);
+
+    const double dx = bounds[1] - bounds[0];
+    const double dy = bounds[3] - bounds[2];
+    const double dz = bounds[5] - bounds[4];
+    const double diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+    const double weldTolerance = std::max(1e-9, diag * 1e-8);
+
+    std::vector<Loop2D> loops;
+    bool limitReached = false;
+    LoopExtractionDiagnostics diagnostics;
+    AppendLoopsFromInstance(
+      instance, origin, normal, u, v, weldTolerance, loops, limitReached, &diagnostics);
+
+    result.OpenComponents += diagnostics.OpenComponents;
+    result.NonManifoldComponents += diagnostics.NonManifoldComponents;
+    result.DegenerateComponents += diagnostics.DegenerateComponents;
+    if (limitReached)
+    {
+      result.LimitReached = true;
+      result.Warnings.push_back(
+        "实例 " + std::to_string(instancePos) + " 超过截面轮廓计算上限，结果不完整");
+    }
+    if (diagnostics.SkippedComponents > 0)
+    {
+      std::string warning = "实例 " + std::to_string(instancePos) + " 跳过轮廓：";
+      bool needSeparator = false;
+      auto appendPart = [&](const char* label, int count)
+      {
+        if (count <= 0)
+        {
+          return;
+        }
+        if (needSeparator)
+        {
+          warning += "，";
+        }
+        warning += std::string(label) + " " + std::to_string(count) + " 个";
+        needSeparator = true;
+      };
+      appendPart("开口", diagnostics.OpenComponents);
+      appendPart("非流形", diagnostics.NonManifoldComponents);
+      appendPart("退化", diagnostics.DegenerateComponents);
+      warning += "；结果不完整";
+      result.Warnings.push_back(std::move(warning));
+    }
+    if (loops.empty())
+    {
+      continue;
+    }
+
+    std::size_t instancePoints = 0;
+    for (const Loop2D& loop : loops)
+    {
+      instancePoints += loop.Points.size();
+    }
+    if (result.Loops.size() + loops.size() > static_cast<std::size_t>(MaxCapContainedTests))
+    {
+      result.LimitReached = true;
+      result.Warnings.push_back("超过闭环数量上限，结果不完整，已停止处理后续实例");
+      break;
+    }
+    if (totalPoints + instancePoints > MaxCapContourPoints)
+    {
+      result.LimitReached = true;
+      result.Warnings.push_back("超过轮廓点数量上限，结果不完整，已停止处理后续实例");
+      break;
+    }
+    totalPoints += instancePoints;
+
+    const std::vector<int> depths = ComputeNestingDepths(loops);
+    for (std::size_t i = 0; i < loops.size(); ++i)
+    {
+      const double areaMm2 = std::abs(loops[i].Area) * unitToMm * unitToMm;
+      const double perimeterMm = LoopPerimeter(loops[i]) * unitToMm;
+      if (!std::isfinite(areaMm2) || areaMm2 <= 0.0 || !std::isfinite(perimeterMm) ||
+        perimeterMm <= 0.0)
+      {
+        return fail("实例 " + std::to_string(instancePos) + " 第 " + std::to_string(i + 1) +
+          " 个截面轮廓面积或周长无效（非有限或非正），无法测量截面");
+      }
+      const bool hole = (depths[i] % 2) != 0;
+
+      SectionLoopMeasurement loopResult;
+      loopResult.InstanceIndex = contributingIndex;
+      loopResult.AreaMm2 = areaMm2;
+      loopResult.PerimeterMm = perimeterMm;
+      loopResult.Hole = hole;
+      loopResult.NestingDepth = depths[i];
+      loopResult.PointCount = static_cast<int>(loops[i].Points.size());
+      result.Loops.push_back(loopResult);
+      result.AreaMm2 += hole ? -areaMm2 : areaMm2;
+      result.PerimeterMm += perimeterMm;
+    }
+    ++contributingIndex;
+    ++result.InstanceCount;
+  }
+
+  result.ClosedLoopCount = static_cast<int>(result.Loops.size());
+  result.Complete = !result.LimitReached && result.OpenComponents == 0 &&
+    result.NonManifoldComponents == 0 && result.DegenerateComponents == 0;
+  result.Message = "按可见显示网格实例分别在世界坐标截取；重叠部分按实例相加。";
+  if (this->Clip.Plane2Enabled)
+  {
+    result.Message += "双平面启用时分别测量所选剖面的完整截面，不按另一剖面裁剪。";
+  }
+  if (!result.Complete)
+  {
+    result.Message += "结果不完整，请查看警告。";
+  }
+
+  if (result.ClosedLoopCount == 0)
+  {
+    std::string message = "剖面未形成可用闭环，无法测量截面";
+    if (result.LimitReached)
+    {
+      message = "截面计算超过上限且没有完整闭环，无法测量截面";
+    }
+    else if (result.OpenComponents > 0 || result.NonManifoldComponents > 0)
+    {
+      message = "截面仅有开口或非流形轮廓，无法得到闭合截面面积";
+    }
+    return fail(message);
+  }
+
+  result.Valid = true;
+  return true;
+}
+
+//----------------------------------------------------------------------------
+vtkF3DRenderer::SectionMeasurementSignature vtkF3DRenderer::GetSectionMeasurementSignature(
+  int planeIndex)
+{
+  SectionMeasurementSignature signature;
+  signature.Plane = planeIndex;
+  signature.ClipEnabled = this->Clip.Enabled;
+  signature.Plane2Enabled = this->Clip.Plane2Enabled;
+  signature.BoundsValid = this->Clip.BoundsValid;
+  signature.Importer = static_cast<const void*>(this->Importer);
+  signature.ModelRevision = this->MassPropertiesModelRevision;
+  this->EnsureMeasurementUnit();
+  signature.InputUnit = static_cast<int>(this->GetMeasurement().InputUnit);
+
+  if ((planeIndex == 1 || planeIndex == 2) && this->Clip.Enabled)
+  {
+    vtkPlane* clipPlane =
+      planeIndex == 2 ? this->ClipPlane2.GetPointer() : this->ClipPlane.GetPointer();
+    if (clipPlane)
+    {
+      const double* origin = clipPlane->GetOrigin();
+      const double* normal = clipPlane->GetNormal();
+      if (origin)
+      {
+        signature.Origin = { origin[0], origin[1], origin[2] };
+      }
+      if (normal)
+      {
+        signature.Normal = { normal[0], normal[1], normal[2] };
+      }
+    }
+  }
+
+  std::vector<ClipInstance> instances;
+  GatherVisibleInstances(this->Importer, instances);
+  signature.Instances.reserve(instances.size());
+  for (const ClipInstance& instance : instances)
+  {
+    SectionMeasurementSignature::Instance entry;
+    entry.Actor = instance.Actor;
+    entry.Data = instance.Data;
+    if (instance.Data)
+    {
+      entry.DataMTime = static_cast<unsigned long long>(instance.Data->GetMTime());
+    }
+    entry.Matrix = instance.Matrix;
+    signature.Instances.push_back(entry);
+  }
+  return signature;
 }

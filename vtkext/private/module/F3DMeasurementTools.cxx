@@ -421,12 +421,17 @@ const char* Session::GeometrySource() const
   {
     return Value.Valid && Value.Ring.Analytic ? "OCCT 解析圆边" : "显示网格";
   }
-  bool analytic = false, mesh = false, specified = false;
+  bool analyticCenter = false, analyticFeature = false, mesh = false, specified = false;
   for (const Sample& p : Points)
   {
     if (p.Kind == "解析圆心")
     {
-      analytic = true;
+      analyticCenter = true;
+    }
+    else if (p.Kind == "解析端点" || p.Kind == "解析中点" || p.Kind == "解析直线" ||
+      p.Kind == "解析圆弧")
+    {
+      analyticFeature = true;
     }
     else if (p.Kind == "指定坐标" || p.Kind == "指定坐标／法向")
     {
@@ -437,9 +442,18 @@ const char* Session::GeometrySource() const
       mesh = true;
     }
   }
+  const bool analytic = analyticCenter || analyticFeature;
   if (!analytic && !mesh && !specified)
   {
     return "显示网格";
+  }
+  if (analyticFeature)
+  {
+    if (mesh)
+    {
+      return specified ? "OCCT 解析几何、显示网格与指定坐标" : "OCCT 解析几何与显示网格";
+    }
+    return specified ? "OCCT 解析几何与指定坐标" : "OCCT 解析几何";
   }
   if (analytic && !mesh && !specified)
   {

@@ -18,9 +18,11 @@ inline constexpr const char* CommandClassName = "vtkF3DOCCTShapeDistanceCommand"
 inline constexpr unsigned long CommandEventId = 0x3f3d1901UL;
 inline constexpr unsigned long InterferenceCommandEventId = 0x3f3d1902UL;
 inline constexpr unsigned long MassCommandEventId = 0x3f3d1903UL;
+inline constexpr unsigned long SnapCommandEventId = 0x3f3d1904UL;
 inline constexpr double Tolerance = 1e-7;
 inline constexpr std::size_t MaxInterferenceFaces = 50000;
 inline constexpr std::size_t MaxInterferenceEdges = 200000;
+inline constexpr std::size_t MaxSnapEdges = 20000;
 
 enum class Status : int
 {
@@ -31,6 +33,15 @@ enum class Status : int
   ComputationFailed,
   InvalidShape,
   ComplexityExceeded
+};
+
+enum class SnapKind : int
+{
+  None = 0,
+  Vertex,
+  Midpoint,
+  Line,
+  Arc
 };
 
 struct Request
@@ -53,6 +64,11 @@ struct Request
   double AreaA = 0;
   std::array<double, 3> CentroidA{};
   std::array<double, 6> InertiaA{}; // Ixx Iyy Izz Ixy Ixz Iyz
+  // Analytic snap query: world-space point and maximum world distance.
+  std::array<double, 3> SnapPoint{};
+  double SnapRadius = 0.0;
+  std::array<double, 3> SnapPosition{};
+  SnapKind SnapResult = SnapKind::None;
 };
 }
 #endif

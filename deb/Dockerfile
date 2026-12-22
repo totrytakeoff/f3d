@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG CONDA_CHANNEL=https://conda.anaconda.org/conda-forge
 COPY deb/conda-linux-64.lock /tmp/sdk.lock
 RUN --mount=type=cache,target=/mamba/pkgs \
-    curl -fL --retry 5 https://micro.mamba.pm/api/micromamba/linux-64/2.10.0 -o /tmp/micromamba.tar.bz2 \
+    curl -fL --retry 5 https://conda.anaconda.org/conda-forge/linux-64/micromamba-2.10.0-0.tar.bz2 -o /tmp/micromamba.tar.bz2 \
  && echo '9a97976244929bbae28fb1fae504e74a3e7e6d1932870e3a03321f01b7fbd07b  /tmp/micromamba.tar.bz2' | sha256sum -c - \
  && tar -xjf /tmp/micromamba.tar.bz2 -C /usr/local bin/micromamba \
  && sed "s|https://conda.anaconda.org/conda-forge|${CONDA_CHANNEL}|" /tmp/sdk.lock > /tmp/channel.lock \

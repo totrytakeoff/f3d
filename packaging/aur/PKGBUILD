@@ -38,6 +38,8 @@ package() {
   DESTDIR="${pkgdir}" cmake --install build --prefix /opt/f3d-clip
   patchelf --set-rpath '$ORIGIN/../lib' "${pkgdir}/opt/f3d-clip/bin/f3d"
   cp -a payload/usr "${pkgdir}/"
+  install -Dm644 "${pkgdir}/opt/f3d-clip/share/icons/hicolor/256x256/apps/f3d.png" \
+    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/f3d-clip.png"
   chmod 755 "${pkgdir}/usr/bin/f3d-clip" "${pkgdir}/usr/bin/stepview" "${pkgdir}/usr/bin/swview"
   chmod 755 "${pkgdir}/usr/share/f3d-clip/transcode_step.py" "${pkgdir}/usr/share/f3d-clip/sw_convert.py"
 }

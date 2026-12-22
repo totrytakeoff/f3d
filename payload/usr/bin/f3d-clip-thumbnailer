@@ -1,0 +1,151 @@
+#!/bin/sh
+# Generate a transparent, UI-free preview for STEP/STP and SolidWorks files.
+# Usage: f3d-clip-thumbnailer INPUT OUTPUT SIZE
+set -eu
+
+usage() {
+  printf 'Usage: f3d-clip-thumbnailer <input> <output> <size>\n' >&2
+  exit 2
+}
+
+fail() {
+  printf 'f3d-clip-thumbnailer: %s\n' "$*" >&2
+  exit 1
+}
+
+[ "$#" -eq 3 ] || usage
+input=$1
+output=$2
+size=$3
+
+[ -n "$input" ] || usage
+[ -n "$output" ] || usage
+[ -n "$size" ] || usage
+
+# Parse %s: an integer size, or WIDTHxHEIGHT / WIDTH,HEIGHT.
+case "$size" in
+  *[xX,]*)
+    width=${size%%[xX,]*}
+    height=${size#*[xX,]}
+    case "$height" in
+      ''|*[xX,]*) usage ;;
+    esac
+    ;;
+  *)
+    width=$size
+    height=$size
+    ;;
+esac
+while :; do
+  case "$width" in 0?*) width=${width#0} ;; *) break ;; esac
+done
+while :; do
+  case "$height" in 0?*) height=${height#0} ;; *) break ;; esac
+done
+case "$width" in ''|*[!0-9]*) usage ;; esac
+case "$height" in ''|*[!0-9]*) usage ;; esac
+[ "$width" -ge 1 ] || usage
+[ "$height" -ge 1 ] || usage
+[ "$width" -le 4096 ] || width=4096
+[ "$height" -le 4096 ] || height=4096
+
+[ -f "$input" ] || fail "input is not a regular file: $input"
+[ -r "$input" ] || fail "input is not readable: $input"
+
+case "$input" in
+  /*) ;;
+  *) input="$PWD/$input" ;;
+esac
+if command -v readlink >/dev/null 2>&1; then
+  resolved=$(readlink -f -- "$input" 2>/dev/null || printf '%s' "$input")
+  [ -n "$resolved" ] && input=$resolved
+fi
+
+outdir=$(dirname -- "$output")
+[ -d "$outdir" ] || fail "output directory does not exist: $outdir"
+outdir=$(CDPATH= cd -- "$outdir" && pwd -P) || fail "cannot access output directory: $outdir"
+outbase=$(basename -- "$output")
+[ -n "$outbase" ] && [ "$outbase" != "." ] && [ "$outbase" != ".." ] || fail "invalid output path: $output"
+output="$outdir/$outbase"
+if [ "$output" = "$input" ]; then
+  fail "output must not overwrite the input file"
+fi
+if [ -e "$output" ] && command -v readlink >/dev/null 2>&1; then
+  existing=$(readlink -f -- "$output" 2>/dev/null || printf '%s' "$output")
+  if [ "$existing" = "$input" ]; then
+    fail "output must not overwrite the input file"
+  fi
+fi
+
+self=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -n "${F3D_CLIP_THUMBNAILER_F3D_CLIP:-}" ]; then
+  runner=$F3D_CLIP_THUMBNAILER_F3D_CLIP
+elif [ -x "$self/f3d-clip" ]; then
+  runner="$self/f3d-clip"
+elif command -v f3d-clip >/dev/null 2>&1; then
+  runner=$(command -v f3d-clip)
+elif [ -x /usr/bin/f3d-clip ]; then
+  runner=/usr/bin/f3d-clip
+else
+  fail "f3d-clip was not found"
+fi
+[ -x "$runner" ] || fail "f3d-clip is not executable: $runner"
+
+limit=${F3D_CLIP_THUMBNAILER_TIMEOUT:-60}
+case "$limit" in ''|*[!0-9]*) limit=60 ;; esac
+while :; do
+  case "$limit" in 0?*) limit=${limit#0} ;; *) break ;; esac
+done
+[ "$limit" -ge 1 ] || limit=60
+
+tmpbase=${TMPDIR:-/tmp}
+tmpdir=$(mktemp -d "$tmpbase/f3d-clip-thumbnail.XXXXXX") || fail "cannot create temporary directory"
+cleanup() {
+  rm -rf -- "$tmpdir"
+}
+trap 'cleanup' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+preview="$tmpdir/thumbnail.png"
+log="$tmpdir/thumbnail.log"
+
+export SWVIEW_PROGRESS=0
+export PYTHONDONTWRITEBYTECODE=1
+
+set +e
+timeout -k 5s "${limit}s" "$runner" \
+  --input="$input" \
+  --output="$preview" \
+  --config=thumbnail \
+  --scene-hierarchy=false \
+  --filename=false \
+  --grid=false \
+  --axis=false \
+  --load-plugins=occt \
+  --no-background \
+  --no-cache \
+  --resolution="$width,$height" \
+  --verbose=quiet \
+  >"$log" 2>&1
+status=$?
+set -e
+
+if [ "$status" -ne 0 ]; then
+  if [ -s "$log" ]; then
+    cat "$log" >&2 || :
+  fi
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+    fail "timed out after ${limit}s"
+  fi
+  exit "$status"
+fi
+
+[ -s "$preview" ] || {
+  [ -s "$log" ] && cat "$log" >&2
+  fail "f3d-clip did not create a thumbnail"
+}
+magic=$(dd if="$preview" bs=1 count=8 2>/dev/null | od -An -tx1 | tr -d ' \n')
+[ "$magic" = "89504e470d0a1a0a" ] || fail "output is not a PNG image"
+mv -f -- "$preview" "$output" || fail "cannot write output: $output"

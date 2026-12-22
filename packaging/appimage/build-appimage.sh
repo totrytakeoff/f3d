@@ -76,15 +76,11 @@ exec "$here/usr/bin/f3d-clip" "$@"
 APPRUN
 chmod 755 "$APPDIR/AppRun"
 
-cat > "$APPDIR/f3d-clip.desktop" <<'DESK'
-[Desktop Entry]
-Type=Application
-Name=F3D-Clip CAD Viewer
-Exec=AppRun %f
-Icon=f3d
-Categories=Graphics;3DGraphics;Engineering;
-Terminal=false
-DESK
+sed -e '/^TryExec=/d' \
+  -e '/^DBusActivatable=/d' \
+  -e 's/^Exec=.*/Exec=AppRun %f/' \
+  -e 's/^Icon=.*/Icon=f3d/' \
+  "$APPDIR/usr/share/applications/f3d-clip.desktop" > "$APPDIR/f3d-clip.desktop"
 cp -L "$APPDIR/usr/share/icons/hicolor/256x256/apps/f3d.png" "$APPDIR/f3d.png"
 ln -s f3d.png "$APPDIR/.DirIcon"
 chmod 755 "$APPDIR"

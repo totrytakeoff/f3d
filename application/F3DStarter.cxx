@@ -3143,7 +3143,13 @@ bool F3DStarter::LoadFileGroupInternal(const std::vector<fs::path>& paths, bool 
   options.ui.drop_zone.enable = options.ui.drop_zone.show_logo =
     this->Internals->LoadedFiles.empty();
   if (std::ranges::any_of(sourcePaths, F3DSw::IsSolidWorks) &&
-    !dynamicOptionsDict.contains("ui.scene_hierarchy.enable"))
+    !dynamicOptionsDict.contains("ui.scene_hierarchy.enable") &&
+    !std::ranges::any_of(this->Internals->CLIOptionsEntries,
+      [](const F3DOptionsTools::OptionsEntry& entry)
+      {
+        const auto& key = std::get<0>(entry);
+        return key.contains("scene-hierarchy") || key.contains("ui.scene_hierarchy.enable");
+      }))
   {
     options.ui.scene_hierarchy.enable = true;
   }

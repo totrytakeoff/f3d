@@ -11,4 +11,6 @@ options=('!strip')
 
 package() {
   cp -a "${startdir}/payload/opt" "${startdir}/payload/usr" "${pkgdir}/"
+  install -Dm644 "${pkgdir}/opt/f3d-clip/share/icons/hicolor/256x256/apps/f3d.png" \
+    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/f3d-clip.png"
 }

@@ -1,0 +1,7 @@
+[Thumbnailer Entry]
+Type=X-Thumbnailer
+Name=F3D-Clip CAD Thumbnailer
+Name[zh_CN]=F3D-Clip CAD 缩略图
+TryExec=/usr/bin/f3d-clip-thumbnailer
+Exec=/usr/bin/f3d-clip-thumbnailer %i %o %s
+MimeType=model/step;application/vnd.solidworks.part;application/vnd.solidworks.assembly;

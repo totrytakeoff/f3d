@@ -10,12 +10,9 @@ mkdir -p "$PKG/DEBIAN" "$OUT"
 cp -a "$STAGE/." "$PKG/"
 chmod 755 "$PKG"
 
-mkdir -p "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/256x256/apps"
-cp "$PKG/opt/f3d-clip/share/icons/hicolor/256x256/apps/f3d.png" \
+mkdir -p "$PKG/usr/share/icons/hicolor/256x256/apps"
+install -Dm644 "$PKG/opt/f3d-clip/share/icons/hicolor/256x256/apps/f3d.png" \
   "$PKG/usr/share/icons/hicolor/256x256/apps/f3d-clip.png"
-sed -e 's/^Name=.*/Name=F3D-Clip/' -e 's/^TryExec=.*/TryExec=f3d-clip/' \
-  -e 's/^Exec=.*/Exec=f3d-clip %f/' -e 's/^Icon=.*/Icon=f3d-clip/' \
-  "$PKG/opt/f3d-clip/share/applications/f3d.desktop" > "$PKG/usr/share/applications/f3d-clip.desktop"
 
 cat > "$PKG/DEBIAN/control" <<CTRL
 Package: f3d-clip

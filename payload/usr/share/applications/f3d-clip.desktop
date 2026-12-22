@@ -1,0 +1,17 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=F3D-Clip
+Name[zh_CN]=F3D-Clip CAD 查看器
+GenericName=CAD Viewer
+GenericName[zh_CN]=CAD 查看器
+Comment=View STEP and SolidWorks CAD models
+Comment[zh_CN]=查看 STEP 与 SolidWorks CAD 模型
+TryExec=f3d-clip
+Exec=f3d-clip %f
+Icon=f3d-clip
+Terminal=false
+Categories=Graphics;3DGraphics;Engineering;
+MimeType=model/step;application/vnd.solidworks.part;application/vnd.solidworks.assembly;
+Keywords=CAD;STEP;STP;SolidWorks;SLDPRT;SLDASM;3D;viewer;
+Keywords[zh_CN]=CAD;三维;模型;查看器;SolidWorks;STEP;STP;SLDPRT;SLDASM;

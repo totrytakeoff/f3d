@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <!-- STEP/STP reuse the system model/step type provided by shared-mime-info. -->
+  <mime-type type="application/vnd.solidworks.part">
+    <comment>SolidWorks part</comment>
+    <comment xml:lang="zh-CN">SolidWorks 零件</comment>
+    <glob pattern="*.sldprt"/>
+    <glob pattern="*.SLDPRT"/>
+    <glob pattern="*.[sS][lL][dD][pP][rR][tT]"/>
+  </mime-type>
+  <mime-type type="application/vnd.solidworks.assembly">
+    <comment>SolidWorks assembly</comment>
+    <comment xml:lang="zh-CN">SolidWorks 装配体</comment>
+    <glob pattern="*.sldasm"/>
+    <glob pattern="*.SLDASM"/>
+    <glob pattern="*.[sS][lL][dD][aA][sS][mM]"/>
+  </mime-type>
+</mime-info>
